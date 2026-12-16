@@ -1,0 +1,47 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+exclude = ["fuzz", "private"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+repository = "https://github.com/J0x1N/quantcrypt-rs"
+publish = false
+
+[workspace.dependencies]
+# Las versiones 0.x se fijan a su serie menor; Cargo.lock se versiona.
+aes = { version = "0.9.4", features = ["zeroize"] }
+aes-siv = { version = "0.8.0", features = ["zeroize"] }
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "parallel", "zeroize"] }
+base64ct = { version = "1.8", features = ["alloc"] }
+cmac = { version = "0.8.0", features = ["zeroize"] }
+cshake = { version = "0.2.1", features = ["zeroize"] }
+ctr = { version = "0.10.1", features = ["zeroize"] }
+ml-kem = { version = "0.3.8", features = ["zeroize"] }
+same-file = "1.0.6"
+sha3 = { version = "0.12.0", features = ["zeroize"] }
+subtle = "2.6"
+tempfile = "3.27"
+thiserror = "2.0"
+zeroize = "1.9"
+
+# Solo para tests
+age = { version = "0.13.0", default-features = false }
+sha2 = "0.11"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# Argon2 con 1 GiB es inutilizable sin optimizar; también en `cargo test`.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.quantcrypt-legacy]
+opt-level = 2

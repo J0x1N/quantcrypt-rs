@@ -1,0 +1,4 @@
+algorithm	public_key	secret_key	message	signature
+mldsa44	mldsa44.pub.qc	mldsa44.sec.qc	message.bin	mldsa44.sig
+mldsa65	mldsa65.pub.qc	mldsa65.sec.qc	message.bin	mldsa65.sig
+mldsa87	mldsa87.pub.qc	mldsa87.sec.qc	message.bin	mldsa87.sig

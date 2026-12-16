@@ -1,0 +1,35 @@
+[package]
+name = "quantcrypt-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+quantcrypt-legacy = { path = "../crates/quantcrypt-legacy" }
+
+[[bin]]
+name = "kptn_symmetric"
+path = "fuzz_targets/kptn_symmetric.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kptn_kem"
+path = "fuzz_targets/kptn_kem.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "armored_key"
+path = "fuzz_targets/armored_key.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

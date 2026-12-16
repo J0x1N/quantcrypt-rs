@@ -1,0 +1,4 @@
+# Los fixtures se comparan byte a byte: git no debe convertir finales de línea.
+tests/fixtures/** -text
+*.kptn binary
+*.sig binary
