@@ -1,0 +1,23 @@
+[package]
+name = "quantcrypt"
+description = "Cifrado poscuántico de archivos"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = ["legacy"]
+# Lectura de archivos y claves creados con QuantCrypt 1.x (Python).
+legacy = ["dep:quantcrypt-legacy"]
+
+[dependencies]
+quantcrypt-legacy = { path = "../quantcrypt-legacy", optional = true }
+
+[dev-dependencies]
+age.workspace = true
+
+[lints]
+workspace = true
