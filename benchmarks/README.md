@@ -42,6 +42,7 @@ cargo build --release --locked -p quantcrypt-legacy --example decrypt --example 
 - Original: [`results/python-1.0.1_apple-m1/summary.md`](results/python-1.0.1_apple-m1/summary.md)
 - Lector de `.kptn`, Python frente a Rust: [`results/rust-0.1.0_apple-m1/summary.md`](results/rust-0.1.0_apple-m1/summary.md)
 - Formato nuevo: [`results/age-0.1.0_apple-m1/summary.md`](results/age-0.1.0_apple-m1/summary.md)
+- Formato nuevo, repetido tras la fase de endurecimiento: [`results/age-0.1.0_apple-m1-correcciones2/summary.md`](results/age-0.1.0_apple-m1-correcciones2/summary.md) (y una primera repetición con el Mac en uso, en `results/age-0.1.0_apple-m1-correcciones/`). Los tiempos de pared no son comparables con los de la referencia: ver las notas `NOTA.md` de cada carpeta y `docs/03-benchmarks.md`
 
 La interpretación está en [`../docs/03-benchmarks.md`](../docs/03-benchmarks.md).
 

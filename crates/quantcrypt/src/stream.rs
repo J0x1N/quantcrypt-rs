@@ -22,6 +22,9 @@ use zeroize::Zeroizing;
 
 use crate::Error;
 
+#[cfg(any(test, feature = "fuzzing"))]
+pub mod differential;
+
 pub(crate) const CHUNK: usize = 64 * 1024;
 const TAG: usize = 16;
 const SEALED_CHUNK: usize = CHUNK + TAG;
@@ -675,5 +678,210 @@ mod tests {
         assert!(matches!(result, Err(Error::Cancelled)));
         assert!(!out.is_empty());
         assert!(open_all(&key, 2, &out).is_err());
+    }
+}
+
+/// Comparación sistemática con el crate `age`: cifrar, descifrar y rechazar lo mismo.
+#[cfg(test)]
+mod differential_tests {
+    use super::differential::{Rng, Sample, fill, mutate, plaintext_length};
+
+    #[test]
+    fn sealing_is_identical_to_age_for_random_lengths_and_thread_counts() {
+        let mut rng = Rng(0x5eed_0001);
+        for _ in 0..120 {
+            let len = plaintext_length(rng.next_u64() as u32);
+            let pattern = 1 + rng.next_u64() as usize % 97;
+            let plaintext = fill(&rng.bytes(pattern), len);
+            let sample = Sample::new(&plaintext);
+            let threads = 1 + rng.next_u64() as usize % 4;
+            sample.assert_same_seal(&plaintext, threads);
+            // Y lo que cifra esta implementación lo acepta age.
+            let ours = sample.seal(&plaintext, threads);
+            let theirs = sample.open_with_age(&ours);
+            assert!(theirs.accepted && theirs.plaintext == plaintext);
+        }
+    }
+
+    #[test]
+    fn opening_agrees_with_age_on_valid_and_corrupted_payloads() {
+        let mut rng = Rng(0x5eed_0002);
+        for _ in 0..200 {
+            let len = plaintext_length(rng.next_u64() as u32);
+            let pattern = 1 + rng.next_u64() as usize % 97;
+            let plaintext = fill(&rng.bytes(pattern), len);
+            let sample = Sample::new(&plaintext);
+            let threads = 1 + rng.next_u64() as usize % 4;
+            // Sin alterar, tiene que aceptarse y devolver el original.
+            let clean = sample.open(&sample.payload, threads);
+            assert!(clean.accepted && clean.plaintext == plaintext);
+            sample.assert_same_open(&sample.payload, threads);
+            // Con entre una y tres alteraciones, tienen que coincidir en lo que hacen.
+            let mut payload = sample.payload.clone();
+            let count = 1 + rng.next_u64() as usize % 3;
+            let ops = rng.bytes(9 * count);
+            mutate(&mut payload, &ops);
+            sample.assert_same_open(&payload, threads);
+        }
+    }
+
+    #[test]
+    fn the_comparison_notices_a_difference() {
+        // Comprobación de que el comparador no acepta todo: dos payloads distintos con la
+        // misma clave no se confunden.
+        let sample = Sample::new(b"hola");
+        let other = Sample::new(b"adios");
+        let outcome = sample.open(&other.payload, 1);
+        assert!(
+            !outcome.accepted,
+            "otro archivo no debe abrirse con esta clave"
+        );
+    }
+}
+
+#[cfg(test)]
+mod structure_tests {
+    use super::differential::{Rng, Sample};
+
+    /// Registros de `craft`: (longitud, marca de último, salto). Longitudes: 0 vacío,
+    /// 1 bloque completo, 2 uno menos, 3 un byte, 4 uno más.
+    const FULL: [u8; 3] = [1, 0, 0];
+    const FULL_LAST: [u8; 3] = [1, 1, 0];
+    const EMPTY_LAST: [u8; 3] = [0, 1, 0];
+    const EMPTY: [u8; 3] = [0, 0, 0];
+    const ONE_BYTE_LAST: [u8; 3] = [3, 1, 0];
+    const SHORT: [u8; 3] = [2, 0, 0];
+    const OVERSIZE_LAST: [u8; 3] = [4, 1, 0];
+    const SKIP: [u8; 3] = [1, 2, 0];
+
+    fn specs(records: &[[u8; 3]]) -> Vec<u8> {
+        records.concat()
+    }
+
+    #[test]
+    fn well_authenticated_but_malformed_structures_get_the_same_verdict_as_age() {
+        let sample = Sample::new(b"x");
+        let cases: Vec<(&str, Vec<u8>, bool)> = vec![
+            ("un bloque final completo", specs(&[FULL_LAST]), true),
+            (
+                "bloques completos y final de un byte",
+                specs(&[FULL, FULL, ONE_BYTE_LAST]),
+                true,
+            ),
+            (
+                "solo un bloque final vacío (archivo vacío)",
+                specs(&[EMPTY_LAST]),
+                true,
+            ),
+            (
+                "bloque final vacío tras bloques completos",
+                specs(&[FULL, EMPTY_LAST]),
+                false,
+            ),
+            (
+                "bloque final vacío tras un bloque completo con marca",
+                specs(&[FULL_LAST, EMPTY_LAST]),
+                false,
+            ),
+            (
+                "sin marca de último en el último bloque",
+                specs(&[FULL, FULL]),
+                false,
+            ),
+            (
+                "sin marca en un bloque de un byte",
+                specs(&[FULL, [3, 0, 0]]),
+                false,
+            ),
+            (
+                "marca de último en un bloque intermedio",
+                specs(&[FULL_LAST, FULL_LAST]),
+                false,
+            ),
+            (
+                "bloque corto en medio",
+                specs(&[FULL, SHORT, FULL_LAST]),
+                false,
+            ),
+            ("dos bloques vacíos", specs(&[EMPTY, EMPTY_LAST]), false),
+            (
+                "bloque más grande que el máximo",
+                specs(&[OVERSIZE_LAST]),
+                false,
+            ),
+            ("contador que salta", specs(&[FULL, SKIP, FULL_LAST]), false),
+            ("nada", Vec::new(), false),
+        ];
+        for (name, records, expected) in cases {
+            let payload = sample.craft(&records, b"datos de prueba");
+            for threads in [1, 3] {
+                sample.assert_same_open(&payload, threads);
+                assert_eq!(sample.open(&payload, threads).accepted, expected, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_same_malformed_structures_at_every_position_within_a_batch() {
+        // El bloque raro puede caer en cualquier posición de un lote y en el siguiente.
+        let sample = Sample::new(b"x");
+        for position in 0..18 {
+            for odd in [EMPTY_LAST, EMPTY, SHORT, OVERSIZE_LAST, SKIP] {
+                for length in [position + 1, position + 2] {
+                    let mut records: Vec<[u8; 3]> = vec![FULL; length];
+                    records[position] = odd;
+                    *records.last_mut().unwrap() = if length == position + 1 {
+                        odd
+                    } else {
+                        FULL_LAST
+                    };
+                    let payload = sample.craft(&records.concat(), b"abc");
+                    for threads in [1, 2, 4] {
+                        sample.assert_same_open(&payload, threads);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn random_structures_get_the_same_verdict_as_age() {
+        let sample = Sample::new(b"x");
+        let mut rng = Rng(0x5eed_0003);
+        for _ in 0..300 {
+            let count = 1 + rng.next_u64() as usize % 20;
+            let mut records = Vec::new();
+            for _ in 0..count {
+                // Mayoría de bloques completos, para atravesar lotes enteros.
+                let kind = if rng.next_u64().is_multiple_of(4) {
+                    rng.next_u64() as u8
+                } else {
+                    1
+                };
+                records.extend([
+                    kind,
+                    rng.next_u64() as u8 & 0b01 & (rng.next_u64() as u8),
+                    0,
+                ]);
+            }
+            let last = records.len() - 3;
+            if !rng.next_u64().is_multiple_of(4) {
+                records[last + 1] |= 1;
+            }
+            let payload = sample.craft(&records, &rng.bytes(7));
+            sample.assert_same_open(&payload, 1 + rng.next_u64() as usize % 4);
+        }
+    }
+
+    #[test]
+    fn counters_beyond_one_byte_agree_with_age() {
+        // Más de 256 bloques: el contador ocupa más de un byte del nonce.
+        let plaintext = vec![0x5au8; 300 * 65_536 + 5];
+        let sample = Sample::new(&plaintext);
+        for threads in [1, 4] {
+            sample.assert_same_seal(&plaintext, threads);
+            sample.assert_same_open(&sample.payload, threads);
+            assert!(sample.open(&sample.payload, threads).accepted);
+        }
     }
 }

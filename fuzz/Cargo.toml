@@ -9,7 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-quantcrypt = { path = "../crates/quantcrypt" }
+quantcrypt = { path = "../crates/quantcrypt", features = ["fuzzing"] }
 quantcrypt-legacy = { path = "../crates/quantcrypt-legacy" }
 
 [[bin]]
@@ -50,6 +50,27 @@ bench = false
 [[bin]]
 name = "signature_file"
 path = "fuzz_targets/signature_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stream_seal"
+path = "fuzz_targets/stream_seal.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stream_open"
+path = "fuzz_targets/stream_open.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stream_structure"
+path = "fuzz_targets/stream_structure.rs"
 test = false
 doc = false
 bench = false

@@ -3,6 +3,8 @@
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tempfile::NamedTempFile;
 
@@ -18,6 +20,50 @@ pub enum Overwrite {
     Allow,
 }
 
+/// Temporales que existen ahora mismo. Permite borrarlos desde un manejador de señales,
+/// que no ejecuta los destructores de los hilos que están escribiendo.
+static PENDING: Mutex<Vec<(u64, PathBuf)>> = Mutex::new(Vec::new());
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+fn pending() -> std::sync::MutexGuard<'static, Vec<(u64, PathBuf)>> {
+    // Un pánico con el cerrojo tomado no invalida una lista de rutas.
+    PENDING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Borra todos los archivos de salida a medio escribir de este proceso.
+///
+/// Está pensada para un manejador de señales (SIGTERM, SIGHUP, un segundo Ctrl-C) que va a
+/// terminar el proceso sin que los hilos de trabajo puedan limpiar. Sin esta llamada, esos
+/// temporales —que pueden contener plaintext ya descifrado— se quedarían en el disco.
+///
+/// No puede cubrir SIGKILL, un corte de corriente ni un fallo del sistema: en esos casos
+/// quedan archivos `.quantcrypt-*.partial` que hay que borrar a mano.
+pub fn remove_unfinished_outputs() {
+    for (_, path) in pending().drain(..) {
+        // Es el último recurso: si no se puede borrar, no hay nada más que hacer.
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// Anotación en [`PENDING`], que se retira al terminar o soltar el archivo.
+struct Registration(u64);
+
+impl Registration {
+    fn new(path: &Path) -> Self {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        pending().push((id, path.to_owned()));
+        Self(id)
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        pending().retain(|(id, _)| *id != self.0);
+    }
+}
+
 /// Un archivo de salida que no existe en su destino hasta que se llama a [`Self::commit`].
 /// Si se suelta antes, el temporal se borra.
 pub(crate) struct AtomicFile {
@@ -25,6 +71,8 @@ pub(crate) struct AtomicFile {
     destination: PathBuf,
     inputs: Vec<PathBuf>,
     overwrite: Overwrite,
+    /// Va el último: se retira de la lista cuando el temporal ya se ha borrado o renombrado.
+    _registration: Registration,
 }
 
 impl AtomicFile {
@@ -38,11 +86,13 @@ impl AtomicFile {
             .prefix(".quantcrypt-")
             .suffix(".partial")
             .tempfile_in(parent(destination))?;
+        let registration = Registration::new(temporary.path());
         Ok(Self {
             temporary,
             destination: destination.to_owned(),
             inputs: inputs.iter().map(|p| p.to_path_buf()).collect(),
             overwrite,
+            _registration: registration,
         })
     }
 
@@ -76,8 +126,27 @@ impl AtomicFile {
                     })?;
             }
         }
+        // Hasta que el directorio no está en disco, tras un corte de corriente puede no
+        // aparecer el archivo aunque su contenido ya esté escrito.
+        sync_directory(parent(&self.destination));
         Ok(())
     }
+}
+
+/// Pide al sistema que escriba en disco la entrada de directorio recién creada o renombrada.
+///
+/// Es un esfuerzo: si el sistema de archivos no lo admite (algunos de red), el archivo ya
+/// está en su sitio y no hay nada útil que hacer con el error. En Windows no hay forma de
+/// hacerlo sin `unsafe`: allí el renombrado es atómico, pero su persistencia tras un corte
+/// de corriente depende del sistema.
+#[cfg(unix)]
+pub(crate) fn sync_directory(directory: &Path) -> bool {
+    File::open(directory).and_then(|d| d.sync_all()).is_ok()
+}
+
+#[cfg(not(unix))]
+pub(crate) fn sync_directory(_directory: &Path) -> bool {
+    false
 }
 
 fn parent(path: &Path) -> &Path {
@@ -110,4 +179,38 @@ fn check<'a>(
         return Err(Error::OutputNotAFile);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_directory_is_synced_after_a_commit_and_the_helper_reports_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(sync_directory(dir.path()));
+        assert!(!sync_directory(&dir.path().join("no existe")));
+
+        // Con un destino relativo, el directorio es el actual.
+        assert_eq!(parent(Path::new("salida.age")), Path::new("."));
+        assert!(sync_directory(Path::new(".")));
+
+        let destination = dir.path().join("salida");
+        let mut file = AtomicFile::create(&destination, &[], Overwrite::Deny).unwrap();
+        io::Write::write_all(file.file(), b"datos").unwrap();
+        file.commit().unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), b"datos");
+    }
+
+    #[test]
+    fn a_failing_directory_sync_never_turns_a_finished_write_into_an_error() {
+        // En plataformas sin sincronización de directorio `sync_directory` devuelve
+        // `false`; el resultado de `commit` no depende de ello.
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("salida");
+        let mut file = AtomicFile::create(&destination, &[], Overwrite::Deny).unwrap();
+        io::Write::write_all(file.file(), b"x").unwrap();
+        assert!(file.commit().is_ok());
+    }
 }

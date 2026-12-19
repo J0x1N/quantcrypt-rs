@@ -484,3 +484,23 @@ fn reads_files_written_by_the_reference_implementation() {
         assert_eq!(plaintext, expected, "{len} bytes");
     }
 }
+
+#[test]
+fn an_absurd_thread_count_is_clamped_instead_of_spawning_that_many_threads() {
+    let identity = Identity::generate();
+    let plaintext = sample(300_000);
+    let huge = NonZeroUsize::new(usize::MAX).unwrap();
+    assert!(quantcrypt::MAX_THREADS.get() <= 64);
+
+    let mut sealed = Vec::new();
+    Encryptor::new(vec![identity.recipient()])
+        .threads(huge)
+        .encrypt(&plaintext[..], &mut sealed)
+        .unwrap();
+    let mut opened = Vec::new();
+    Decryptor::new(vec![identity])
+        .threads(huge)
+        .decrypt(&sealed[..], &mut opened)
+        .unwrap();
+    assert_eq!(opened, plaintext);
+}

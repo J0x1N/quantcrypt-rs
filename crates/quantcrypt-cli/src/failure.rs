@@ -71,7 +71,7 @@ impl Failure {
 
     /// Antepone la ruta a la que se refiere el error.
     pub fn at(mut self, path: &Path) -> Self {
-        self.message = format!("{}: {}", path.display(), self.message);
+        self.message = format!("{}: {}", crate::ui::shown(path), self.message);
         self
     }
 
@@ -87,9 +87,14 @@ impl Failure {
             }
             crate::ui::print_json(&json!({ "ok": false, "error": error }));
         } else {
-            eprintln!("error: {}", self.message);
+            // Los mensajes pueden llevar texto que viene de un archivo: se escapa lo que
+            // la terminal interpretaría.
+            eprintln!(
+                "error: {}",
+                crate::ui::plain(&self.message).replace('\n', " ")
+            );
             if let Some(hint) = &self.hint {
-                eprintln!("  {hint}");
+                eprintln!("  {}", crate::ui::plain(hint));
             }
         }
     }

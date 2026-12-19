@@ -128,6 +128,31 @@ Cambiar de lenguaje, cambiar de formato y paralelizar son tres cosas distintas. 
 - **Paralelizar da otro 3×**, y también es mérito del formato: los bloques de age son independientes. El CMAC de v1 es secuencial y no se puede repartir.
 - **Lo que más aporta el formato no es tiempo, es RAM con clave pública**: de 1.153 MiB a 14 MiB, porque desaparece el Argon2id de 1 GiB que v1 ejecutaba en cada archivo.
 
+### Repetido tras la fase de endurecimiento
+
+Se repitió la medición con el código de la fase de endurecimiento (limpieza de temporales ante señales, borrado de la memoria de trabajo de Argon2, comparación con `age`, límites de entrada). Datos: [primera repetición](../benchmarks/results/age-0.1.0_apple-m1-correcciones/summary.md) (Mac en uso, no comparable) y [segunda](../benchmarks/results/age-0.1.0_apple-m1-correcciones2/summary.md) (carga media ≈ 2, equipo no en reposo).
+
+| 1 GiB, configuración por defecto | Referencia | Segunda repetición | RAM pico |
+|---|---:|---:|---:|
+| Cifrar | 0,57 s | 0,58 s | 15 MiB |
+| Descifrar, clave sin passphrase | 0,49 s | 0,66 s | 14 MiB |
+| Descifrar, clave con passphrase | 0,65 s | 0,78 s | 47 MiB |
+
+Los tiempos de descifrado salieron más altos que en la referencia. **No es del código**: el mismo día, el binario anterior a los cambios tardó igual o más (mediana de 25 repeticiones alternadas sobre el mismo archivo: 1,10 s el anterior y 0,80 s el nuevo, con mínimos de 0,57 y 0,61 s), y el tiempo de CPU es idéntico (±3 %). El equipo estaba en uso y con el disco al 89 %. El objetivo (< 2 s y < 50 MiB) se cumple igualmente.
+
+Comparación directa, binario anterior frente a nuevo, alternados sobre un archivo de 1 GiB (15 repeticiones):
+
+| 1 GiB | CPU anterior | CPU nuevo | RAM anterior | RAM nuevo |
+|---|---:|---:|---:|---:|
+| Cifrar | 2,27 s | 2,28 s | 14,8 MiB | 14,8 MiB |
+| Descifrar, clave sin passphrase | 2,31 s | 2,29 s | 14,5 MiB | 14,3 MiB |
+| Descifrar, clave con passphrase | 2,31 s | 2,34 s | 46,8 MiB | 46,7 MiB |
+
+Costes medibles de los cambios:
+- Borrar la memoria de trabajo de Argon2: unos 3 ms con los 32 MiB de las claves nuevas y unos 0,1 s con el 1 GiB que usa `migrate` para abrir un `.kptn` cifrado con clave pública (0,21 s → 0,31 s en un archivo pequeño).
+- Leer la entrada estándar por un hilo aparte, para que se pueda cancelar: +3 % de CPU y +1,5 MiB de RAM con 1 GiB por una tubería; el tiempo de pared no cambia. No afecta a la lectura de archivos.
+- **Cada hilo de `--threads` añade en torno a 1,5 MiB** (cifrar 1 GiB: 10 MiB con 1 hilo, 15 con 4 y 59 con 32). Con 8 hilos y una clave protegida se superan los 50 MiB (≈ 53 MiB); por eso el valor por defecto es 4 y el máximo, 32.
+
 ### Método
 
 - 7 repeticiones por variante en Rust a 100 MiB y 1 GiB, 3 o 5 en Python, 10 a 1 MiB.

@@ -71,7 +71,7 @@ El tamaño es relativo entre fases (S, M, L). Cada fase termina en algo comproba
 **Criterio de salida y resultado:**
 - Los crates hacen lo que se esperaba de ellos, incluidos `ml-kem` con claves expandidas y `age` con claves poscuánticas. No hubo que cambiar ninguno.
 - `fmt`, `clippy -D warnings`, tests y `cargo deny check` pasan en local (macOS arm64).
-- En GitHub Actions pasan lint, `cargo deny`, fuzzing, MSRV (1.89) y los tests en Linux y Windows. El job de macOS no ha llegado a ejecutarse todavía (GitHub lo canceló sin asignarle máquina); los tests en macOS pasan en local.
+- En GitHub Actions pasan lint, `cargo deny`, fuzzing, MSRV (1.89) y los tests en Linux, Windows y macOS (ejecución 50516027994, sobre el commit 61c997d).
 
 ### Fase 1 · Lector v1 — M ✅
 - KMAC256, KKDF, EAX con nonce de 64 bytes, parser de `.kptn` y de claves `.qc`.
@@ -113,9 +113,10 @@ La cabecera y los destinatarios los gestiona el crate `age`. La capa STREAM (los
 
 **Criterio de salida y resultado:**
 - Tests de integración del binario para cada comando, incluidos sus casos de error: ✅ 65 tests, pasan en macOS arm64.
-- **Pendiente:** verlos pasar en Linux y Windows, que será con la primera ejecución de la CI sobre esta rama.
+- ✅ Pasan también en Linux, Windows y macOS en la CI (commit 61c997d).
 
 ### Fase 5 · Endurecimiento y release 1.0 — M
+- ✅ Hecho antes de la revisión externa: comparación sistemática de la capa STREAM con `age` (tests y tres objetivos de fuzzing, más de 1 h cada uno), limpieza de temporales ante señales, borrado de la memoria de trabajo de Argon2, límites de entrada (passphrase, hilos, coste de Argon2 de las claves), cancelación de la lectura de la entrada estándar, nombres de archivo escapados en los mensajes y avisos específicos de Windows. Comprobado en local con MSRV 1.89 y con `cargo check`/`clippy` para `x86_64-pc-windows-msvc`. Los cambios posteriores al commit 61c997d aún no se han probado en la CI ni se han ejecutado en Windows.
 - Campañas largas de fuzzing; revisión de canales laterales en lo que sea código propio.
 - Modelo de amenazas y especificación públicos; `SECURITY.md`.
 - Benchmarks comparativos publicados con el mismo arnés.

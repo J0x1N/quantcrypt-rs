@@ -85,6 +85,12 @@ impl fmt::Display for SignatureAlgorithm {
     }
 }
 
+/// La semilla como la pide `ml-dsa`, sin copiarla: una copia por valor dejaría otra ocurrencia
+/// del secreto en la pila que nadie borraría.
+fn as_seed(seed: &[u8; 32]) -> &Seed {
+    <&Seed>::try_from(&seed[..]).expect("la semilla mide 32 bytes")
+}
+
 /// Ejecuta `f` con una pila holgada: ML-DSA-87 usa bastante más de lo que garantizan
 /// algunos hilos principales (1 MiB en Windows).
 fn with_stack<T: Send>(f: impl FnOnce() -> T + Send) -> Result<T, Error> {
@@ -137,8 +143,8 @@ impl SigningKey {
         seed: Zeroizing<[u8; 32]>,
     ) -> Result<Self, Error> {
         fn public<P: MlDsaParams>(seed: &[u8; 32]) -> Vec<u8> {
-            let seed = Zeroizing::new(Seed::from(*seed));
-            let key = ml_dsa::SigningKey::<P>::from_seed(&seed);
+            let seed = as_seed(seed);
+            let key = ml_dsa::SigningKey::<P>::from_seed(seed);
             ml_dsa::Keypair::verifying_key(&key).to_bytes().to_vec()
         }
         let bytes = with_stack(|| match algorithm {
@@ -173,8 +179,8 @@ impl SigningKey {
     /// mismo archivo son distintas.
     pub fn sign(&self, input: impl Read) -> Result<Signature, Error> {
         fn run<P: MlDsaParams>(seed: &[u8; 32], message: &[u8]) -> Option<Vec<u8>> {
-            let seed = Zeroizing::new(Seed::from(*seed));
-            let key = ExpandedSigningKey::<P>::from_seed(&seed);
+            let seed = as_seed(seed);
+            let key = ExpandedSigningKey::<P>::from_seed(seed);
             let signature = key.sign_randomized(message, CONTEXT, &mut SysRng).ok()?;
             Some(signature.encode().to_vec())
         }

@@ -30,7 +30,7 @@ impl Output {
             value["ok"] = json!(true);
             print_json(&value);
         } else if !self.quiet {
-            eprintln!("{}", text());
+            eprintln!("{}", ui::plain(&text()));
         }
     }
 }
@@ -157,6 +157,16 @@ fn public_path(secret: &Path) -> PathBuf {
     name.into()
 }
 
+/// Aviso sobre los permisos de una clave secreta guardada sin cifrar. En Unix se crea con
+/// modo 0600; en Windows no se puede fijar sin `unsafe` ni dependencias, y el archivo hereda
+/// los permisos de su carpeta.
+fn permissions_note(windows: bool) -> Option<&'static str> {
+    windows.then_some(
+        "Aviso: en Windows este programa no restringe los permisos del archivo: hereda los \
+         de la carpeta. Guárdalo en una carpeta que solo pueda leer tu usuario.",
+    )
+}
+
 fn keygen(args: Keygen, out: &Output) -> Result<()> {
     let public = public_path(&args.output);
     // Se comprueba antes de preguntar nada. No hay --force: reemplazar una clave secreta
@@ -205,11 +215,15 @@ fn keygen(args: Keygen, out: &Output) -> Result<()> {
                 "Clave {} creada\n  id:      {}\n  secreta: {}\n  pública: {}",
                 key.algorithm(),
                 key.key_id(),
-                args.output.display(),
-                public.display()
+                ui::shown(&args.output),
+                ui::shown(&public)
             );
             if passphrase.is_none() {
                 text.push_str("\nAviso: la clave secreta está guardada sin cifrar.");
+                if let Some(note) = permissions_note(cfg!(windows)) {
+                    text.push('\n');
+                    text.push_str(note);
+                }
             }
             text.push_str("\nHaz una copia de la clave secreta: sin ella no hay forma de recuperar lo cifrado.");
             text
@@ -283,7 +297,10 @@ fn key(command: KeyCommand, out: &Output) -> Result<()> {
             out.done(
                 || match new {
                     Some(_) => "Passphrase actualizada.".into(),
-                    None => "La clave ha quedado guardada sin cifrar.".into(),
+                    None => match permissions_note(cfg!(windows)) {
+                        Some(note) => format!("La clave ha quedado guardada sin cifrar.\n{note}"),
+                        None => "La clave ha quedado guardada sin cifrar.".into(),
+                    },
                 },
                 || json!({ "key_id": key.key_id(), "protected": new.is_some() }),
             );
@@ -304,19 +321,26 @@ fn key(command: KeyCommand, out: &Output) -> Result<()> {
                 .at(&path));
             };
             let secret = identity.expose_secret();
-            let text = Zeroizing::new(format!(
-                "# public key: {}\n{}\n",
-                identity.recipient(),
-                *secret
-            ));
+            // Sin `format!`: crearía copias del secreto que nadie borraría.
+            let mut text = Zeroizing::new(String::with_capacity(secret.len() + 160));
+            text.push_str("# public key: ");
+            text.push_str(&identity.recipient().to_string());
+            text.push('\n');
+            text.push_str(&secret);
+            text.push('\n');
             quantcrypt::write_secret_file(&output, &text, Overwrite::Deny)
                 .map_err(|e| Failure::from(e).at(&output))?;
             out.done(
                 || {
-                    format!(
+                    let mut text = format!(
                         "Clave exportada SIN CIFRAR a {}\nBórrala cuando ya no la necesites.",
-                        output.display()
-                    )
+                        ui::shown(&output)
+                    );
+                    if let Some(note) = permissions_note(cfg!(windows)) {
+                        text.push('\n');
+                        text.push_str(note);
+                    }
+                    text
                 },
                 || json!({ "output": output.display().to_string() }),
             );
@@ -368,22 +392,26 @@ fn encrypt(args: Encrypt, out: &Output) -> Result<()> {
                 Place::File(path) => Some((open(path)?, path.clone())),
                 Place::Standard => None,
             };
-            let mut meter = Meter::new(out.quiet || out.json, ui::cancel_on_ctrl_c());
+            let cancelled = ui::cancel_on_ctrl_c();
+            let mut meter = Meter::new(out.quiet || out.json, cancelled.clone());
             let bytes = match source {
                 Some((_, path)) => encryptor
                     .encrypt_file(&path, &output, overwrite(args.force), |p| {
                         meter.update("Cifrando", p.done, p.total)
                     })
-                    .map_err(|e| Failure::from(e).at(&output))?,
+                    .map_err(|e| interrupted(&cancelled, e).at(&output))?,
                 None => encryptor
-                    .encrypt_reader_to_file(io::stdin(), &output, overwrite(args.force), |p| {
-                        meter.update("Cifrando", p.done, p.total)
-                    })
-                    .map_err(|e| Failure::from(e).at(&output))?,
+                    .encrypt_reader_to_file(
+                        ui::Stdin::new(cancelled.clone()),
+                        &output,
+                        overwrite(args.force),
+                        |p| meter.update("Cifrando", p.done, p.total),
+                    )
+                    .map_err(|e| interrupted(&cancelled, e).at(&output))?,
             };
             drop(meter);
             out.done(
-                || format!("Cifrado: {}", output.display()),
+                || format!("Cifrado: {}", ui::shown(&output)),
                 || {
                     json!({
                         "output": output.display().to_string(),
@@ -395,6 +423,16 @@ fn encrypt(args: Encrypt, out: &Output) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Un error de la operación; si se pidió cancelarla, es la cancelación (código 130) aunque
+/// la causa inmediata sea una lectura interrumpida.
+fn interrupted(cancelled: &std::sync::atomic::AtomicBool, error: Error) -> Failure {
+    if cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+        Failure::from(Error::Cancelled)
+    } else {
+        Failure::from(error)
+    }
 }
 
 /// Carga las claves de descifrado de un archivo, sea de QuantCrypt-RS o de age.
@@ -488,7 +526,8 @@ fn decrypt(args: Decrypt, out: &Output) -> Result<()> {
                 })?;
         }
         Place::File(output) => {
-            let mut meter = Meter::new(out.quiet || out.json, ui::cancel_on_ctrl_c());
+            let cancelled = ui::cancel_on_ctrl_c();
+            let mut meter = Meter::new(out.quiet || out.json, cancelled.clone());
             let progress = |p: quantcrypt::Progress| meter.update("Descifrando", p.done, p.total);
             let result = match &input {
                 Place::File(path) => {
@@ -496,7 +535,10 @@ fn decrypt(args: Decrypt, out: &Output) -> Result<()> {
                     decryptor.decrypt_file(path, &output, overwrite(args.force), progress)
                 }
                 Place::Standard => decryptor.decrypt_reader_to_file(
-                    source,
+                    {
+                        drop(source);
+                        ui::Stdin::new(cancelled.clone())
+                    },
                     &output,
                     overwrite(args.force),
                     progress,
@@ -504,13 +546,16 @@ fn decrypt(args: Decrypt, out: &Output) -> Result<()> {
             };
             drop(meter);
             let bytes = result.map_err(|e| match e {
+                _ if cancelled.load(std::sync::atomic::Ordering::SeqCst) => {
+                    Failure::from(Error::Cancelled)
+                }
                 Error::OutputExists | Error::OutputIsInput | Error::OutputNotAFile => {
                     Failure::from(e).at(&output)
                 }
                 other => explain(other),
             })?;
             out.done(
-                || format!("Descifrado: {}", output.display()),
+                || format!("Descifrado: {}", ui::shown(&output)),
                 || json!({ "output": output.display().to_string(), "bytes": bytes }),
             );
         }
@@ -569,7 +614,7 @@ fn sign_file(args: Sign, out: &Output) -> Result<()> {
                 || {
                     format!(
                         "Firma: {}  ({}, clave {})",
-                        path.display(),
+                        ui::shown(&path),
                         signature.algorithm(),
                         signature.key_id()
                     )
@@ -674,10 +719,10 @@ fn old_decryptor(args: &Migrate) -> Result<legacy::Decryptor> {
             .take(65)
             .read_to_end(&mut bytes)
             .map_err(|e| io_failure(e).at(path))?;
-        let key: [u8; 64] = bytes.as_slice().try_into().map_err(|_| {
+        let key = legacy::SymmetricKey::from_slice(&bytes).ok_or_else(|| {
             Failure::new(Kind::Error, "la clave simétrica debe medir 64 bytes").at(path)
         })?;
-        legacy::Decryptor::with_symmetric_key(legacy::SymmetricKey::new(key))
+        legacy::Decryptor::with_symmetric_key(key)
     };
     if let Some(hex) = &args.context {
         decryptor = decryptor.context(parse_hex(hex)?);
@@ -774,13 +819,13 @@ fn migrate(args: Migrate, out: &Output) -> Result<()> {
         .and_then(|n| n.safe_file_name().map(str::to_owned));
     out.done(
         || {
-            let mut text = format!("Convertido: {}", output.display());
+            let mut text = format!("Convertido: {}", ui::shown(&output));
             if let Some(name) = &name {
                 text.push_str(&format!("\n  nombre del archivo original: {name}"));
             }
             text.push_str(&format!(
                 "\n{} no se ha borrado. Comprueba que puedes descifrar el nuevo antes de borrarlo.",
-                args.input.display()
+                ui::shown(&args.input)
             ));
             text
         },
@@ -867,4 +912,16 @@ fn inspect(args: Inspect, out: &Output) -> Result<()> {
         println!("{text}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::permissions_note;
+
+    #[test]
+    fn only_windows_gets_the_permissions_note() {
+        assert!(permissions_note(false).is_none());
+        let note = permissions_note(true).unwrap();
+        assert!(note.contains("Windows") && note.contains("permisos"));
+    }
 }

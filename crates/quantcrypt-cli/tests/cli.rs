@@ -684,6 +684,220 @@ fn ctrl_c_cancels_and_leaves_nothing_behind() {
     assert_eq!(s.files(), before);
 }
 
+/// Lanza `args` con la entrada estándar abierta pero sin más datos, espera a que el proceso
+/// tenga un archivo de salida a medias y le envía `signals`. Devuelve el código de salida.
+#[cfg(unix)]
+fn interrupt_while_waiting_for_input(
+    s: &Sandbox,
+    args: &[&str],
+    first_part: &[u8],
+    signals: &[&str],
+) -> (Option<i32>, std::time::Duration) {
+    use std::time::{Duration, Instant};
+    let mut child = s
+        .command(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(first_part).unwrap();
+    // Se espera a que exista el temporal y tenga contenido: el proceso está a medias.
+    let started = Instant::now();
+    loop {
+        let partial = s
+            .files()
+            .into_iter()
+            .find(|f| f.starts_with(".quantcrypt-") && f.ends_with(".partial"));
+        if let Some(name) = partial
+            && fs::metadata(s.path(&name)).map_or(0, |m| m.len()) > 0
+        {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "sin temporal");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let first_signal = Instant::now();
+    for signal in signals {
+        let sent = Command::new("kill")
+            .args([&format!("-{signal}"), &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // La entrada sigue abierta: no hay forma de que el proceso termine sin atender la señal.
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let code = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status.code();
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("el proceso no terminó tras {signals:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let elapsed = first_signal.elapsed();
+    drop(stdin);
+    (code, elapsed)
+}
+
+#[cfg(unix)]
+fn interrupted_run_leaves_nothing_behind(signals: &[&str], decrypt: bool) {
+    let s = Sandbox::with_key();
+    s.write("grande", sample(4_000_000));
+    s.ok(&["encrypt", "grande", "-R", "ana.key.pub", "-o", "grande.age"]);
+    let sealed = s.read("grande.age");
+    let before = s.files();
+    let (code, elapsed) = if decrypt {
+        interrupt_while_waiting_for_input(
+            &s,
+            &["decrypt", "-i", "ana.key", "-o", "salida"],
+            &sealed[..3_000_000],
+            signals,
+        )
+    } else {
+        interrupt_while_waiting_for_input(
+            &s,
+            &["encrypt", "-R", "ana.key.pub", "-o", "salida.age"],
+            &sample(3_000_000),
+            signals,
+        )
+    };
+    assert_eq!(code, Some(130), "{signals:?}");
+    assert_eq!(s.files(), before, "{signals:?}");
+    // Con la entrada en silencio, la cancelación llega por la lectura, no por el plazo de
+    // dos segundos que fuerza la salida si algo no responde.
+    assert!(
+        elapsed < std::time::Duration::from_millis(1800),
+        "{signals:?}: tardó {elapsed:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn every_termination_signal_removes_the_unfinished_output() {
+    for decrypt in [false, true] {
+        for signal in ["INT", "TERM", "HUP"] {
+            interrupted_run_leaves_nothing_behind(&[signal], decrypt);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_second_signal_removes_the_unfinished_output_immediately() {
+    for decrypt in [false, true] {
+        interrupted_run_leaves_nothing_behind(&["INT", "INT"], decrypt);
+        interrupted_run_leaves_nothing_behind(&["TERM", "INT"], decrypt);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_interrupted_replacement_keeps_the_previous_file() {
+    let s = Sandbox::with_key();
+    s.write("grande", sample(4_000_000));
+    s.ok(&["encrypt", "grande", "-R", "ana.key.pub", "-o", "grande.age"]);
+    let sealed = s.read("grande.age");
+    s.write("salida", "contenido anterior");
+    let (code, _) = interrupt_while_waiting_for_input(
+        &s,
+        &["decrypt", "-i", "ana.key", "-o", "salida", "--force"],
+        &sealed[..3_000_000],
+        &["TERM"],
+    );
+    assert_eq!(code, Some(130));
+    assert_eq!(s.read("salida"), b"contenido anterior");
+    assert!(!s.files().iter().any(|f| f.starts_with(".quantcrypt-")));
+}
+
+// --- nombres de archivo ajenos, passphrases y límites --------------------------------------
+
+#[cfg(unix)]
+#[test]
+fn control_characters_in_file_names_never_reach_the_terminal_unescaped() {
+    use std::os::unix::ffi::OsStrExt;
+    let s = Sandbox::with_key();
+    let name = std::ffi::OsStr::from_bytes(b"raro\x1b]0;TITULO\x07\x1b[2J\rfin.age");
+    fs::write(s.path("x").with_file_name(name), b"no es age").unwrap();
+    let out = s
+        .command(&["decrypt", "-i", "ana.key"])
+        .arg(name)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    let text = String::from_utf8(out.stderr).unwrap();
+    assert!(text.contains("raro"), "{text}");
+    for byte in text.bytes() {
+        assert!(
+            byte == b'\n' || !byte.is_ascii_control(),
+            "byte de control {byte:#x} en {text:?}"
+        );
+    }
+    assert!(text.contains("\\u{1b}"), "{text}");
+
+    // También cuando el nombre sale en un mensaje de éxito.
+    let out = s
+        .command(&["encrypt", "-R", "ana.key.pub", "-o", "ok.age"])
+        .arg(name)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    for byte in out.stderr {
+        assert!(byte == b'\n' || !byte.is_ascii_control());
+    }
+}
+
+#[test]
+fn an_oversized_or_binary_passphrase_file_is_refused() {
+    let s = Sandbox::new();
+    s.write("enorme.txt", vec![b'a'; 5_000_000]);
+    let message = s.fails(
+        1,
+        &["keygen", "-o", "k.key", "--passphrase-file", "enorme.txt"],
+    );
+    assert!(message.contains("demasiado grande"), "{message}");
+    s.write("binario.txt", [0xff, 0xfe, 0x00, 0x80]);
+    let message = s.fails(
+        1,
+        &["keygen", "-o", "k.key", "--passphrase-file", "binario.txt"],
+    );
+    assert!(message.contains("UTF-8"), "{message}");
+    assert!(!s.exists("k.key"));
+    // Una passphrase larga, pero razonable, sirve.
+    s.write("larga.txt", format!("{}\n", "a".repeat(4000)));
+    s.ok(&["keygen", "-o", "k.key", "--passphrase-file", "larga.txt"]);
+    s.ok(&["key", "show", "k.key", "--passphrase-file", "larga.txt"]);
+}
+
+#[test]
+fn the_thread_count_is_bounded() {
+    let s = Sandbox::with_key();
+    s.write("doc", sample(100_000));
+    for bad in ["0", "33", "1000000", "-1", "muchos"] {
+        s.fails(
+            2,
+            &["encrypt", "doc", "-R", "ana.key.pub", "--threads", bad],
+        );
+    }
+    s.ok(&["encrypt", "doc", "-R", "ana.key.pub", "--threads", "32"]);
+    s.ok(&[
+        "decrypt",
+        "doc.age",
+        "-i",
+        "ana.key",
+        "-o",
+        "doc2",
+        "--threads",
+        "32",
+    ]);
+    assert_eq!(s.read("doc2"), sample(100_000));
+}
+
 // --- sign / verify ---------------------------------------------------------------------------
 
 #[test]

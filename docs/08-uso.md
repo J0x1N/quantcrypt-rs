@@ -25,7 +25,7 @@ quantcrypt keygen -o ci.key --sign=ml-dsa-87   # para firmar, otro nivel
 
 Cada `keygen` crea dos archivos: la clave secreta, con permisos `0600`, y la pública al lado, con `.pub`. Nunca sobrescribe una clave existente.
 
-La clave secreta se cifra con una passphrase, que se pide por terminal. En scripts se pasa con `--passphrase-file ARCHIVO` (primera línea del archivo). `--no-passphrase` la guarda en claro y hay que pedirlo expresamente. No existe forma de pasar una passphrase como argumento: quedaría en el historial y en la lista de procesos.
+La clave secreta se cifra con una passphrase, que se pide por terminal. En scripts se pasa con `--passphrase-file ARCHIVO` (primera línea del archivo, de hasta 4 KiB). `--no-passphrase` la guarda en claro y hay que pedirlo expresamente. No existe forma de pasar una passphrase como argumento: quedaría en el historial y en la lista de procesos.
 
 ```bash
 quantcrypt key show ana.key                   # tipo, identificador, clave pública
@@ -48,6 +48,8 @@ quantcrypt decrypt -i ana.key informe.pdf.age -o otro.pdf
 - Si el archivo de salida existe, el comando se detiene. `--force` lo reemplaza.
 - La entrada y la salida no pueden ser el mismo archivo, ni con `--force`.
 - La salida se escribe en un temporal y solo aparece con su nombre cuando está completa. Si falla la autenticación, se llena el disco o pulsas Ctrl-C, no queda nada a medias y lo que hubiera antes sigue intacto.
+  Lo mismo ocurre con SIGTERM y SIGHUP (cerrar la terminal): se borra el temporal y el código de salida es 130. Si la entrada estándar está en silencio, la cancelación llega igualmente. Un segundo Ctrl-C, o una cancelación que no termine en un par de segundos (por ejemplo, con una entrada que no es la estándar y se queda esperando), borra el temporal y sale sin esperar.
+- Lo que ningún programa puede interceptar: `kill -9`, un corte de corriente o un fallo del sistema. En esos casos puede quedar en el directorio de destino un archivo oculto `.quantcrypt-*.partial`; al descifrar puede contener datos ya descifrados, así que bórralo.
 
 Con `-` se usan la entrada y la salida estándar:
 
@@ -177,7 +179,7 @@ nonce: <base64, 24 bytes>
 secret: <base64>
 ```
 
-`secret` está cifrado con XChaCha20-Poly1305, con una clave derivada de la passphrase con Argon2id (32 MiB, 3 pasadas). Todas las líneas anteriores van autenticadas. Sin passphrase, `protection: none` y no hay `salt` ni `nonce`. Al leer se rechazan parámetros por debajo de 19 MiB o por encima de 1 GiB, 16 pasadas o 16 carriles.
+`secret` está cifrado con XChaCha20-Poly1305, con una clave derivada de la passphrase con Argon2id (32 MiB, 3 pasadas). Todas las líneas anteriores van autenticadas. Sin passphrase, `protection: none` y no hay `salt` ni `nonce`. Al leer se rechazan parámetros por debajo de 19 MiB o por encima de 256 MiB, 8 pasadas o 4 carriles, antes de gastar nada en derivar.
 
 ### Clave pública de firma
 
@@ -212,5 +214,5 @@ El `key-id` son los primeros 16 bytes, en hexadecimal, de SHA3-256 sobre el algo
 - **Un archivo age no autentica a quien lo envía.** Para eso están las firmas.
 - **No se ocultan el tamaño ni el número de destinatarios.** El tamaño del archivo cifrado revela el del original.
 - **Hasta 64 destinatarios** y 128 KiB de cabecera.
-- **En Windows no se ajustan las ACL** de los archivos de clave secreta: heredan los permisos de la carpeta.
-- **La memoria crece con `--threads`.** Con el valor por defecto (hasta 4), descifrar con una clave protegida usa unos 47 MiB; con 8 hilos, unos 53 MiB.
+- **En Windows no se ajustan las ACL** de los archivos de clave secreta: heredan los permisos de la carpeta. La herramienta avisa al guardar una clave sin cifrar. Allí tampoco se puede garantizar que un renombrado sobreviva a un corte de corriente (en Unix se sincroniza además el directorio), y cerrar la ventana de la consola puede terminar el proceso antes de que se borre un temporal.
+- **`--threads` admite de 1 a 32**, y cada hilo añade en torno a 1,5 MiB. **La memoria crece con `--threads`.** Con el valor por defecto (hasta 4), descifrar con una clave protegida usa unos 47 MiB; con 8 hilos, unos 53 MiB.

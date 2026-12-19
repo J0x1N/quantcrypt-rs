@@ -3,6 +3,19 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
+fn parse_threads(text: &str) -> Result<NonZeroUsize, String> {
+    let n: usize = text
+        .parse()
+        .map_err(|_| "tiene que ser un número entero".to_owned())?;
+    match NonZeroUsize::new(n) {
+        Some(n) if n <= quantcrypt::MAX_THREADS => Ok(n),
+        _ => Err(format!(
+            "tiene que estar entre 1 y {}",
+            quantcrypt::MAX_THREADS
+        )),
+    }
+}
+
 #[derive(Parser)]
 #[command(
     name = "quantcrypt",
@@ -16,7 +29,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
         4    la firma no es válida\n  \
         5    el archivo de salida ya existe\n  \
         6    passphrase incorrecta o no disponible\n  \
-        130  cancelado con Ctrl-C"
+        130  cancelado (Ctrl-C, SIGTERM o SIGHUP)"
 )]
 pub struct Cli {
     /// Escribe el resultado, o el error, como JSON en la salida estándar
@@ -151,8 +164,9 @@ pub struct Encrypt {
     #[arg(short, long)]
     pub force: bool,
 
-    /// Número de hilos [por defecto: núcleos disponibles, hasta 4]
-    #[arg(long, value_name = "N")]
+    /// Número de hilos, de 1 a 32 [por defecto: núcleos disponibles, hasta 4]. Cada hilo
+    /// añade en torno a 1,5 MiB de memoria
+    #[arg(long, value_name = "N", value_parser = parse_threads)]
     pub threads: Option<NonZeroUsize>,
 }
 
@@ -177,8 +191,9 @@ pub struct Decrypt {
     #[arg(short, long)]
     pub force: bool,
 
-    /// Número de hilos [por defecto: núcleos disponibles, hasta 4]
-    #[arg(long, value_name = "N")]
+    /// Número de hilos, de 1 a 32 [por defecto: núcleos disponibles, hasta 4]. Cada hilo
+    /// añade en torno a 1,5 MiB de memoria
+    #[arg(long, value_name = "N", value_parser = parse_threads)]
     pub threads: Option<NonZeroUsize>,
 }
 
@@ -267,8 +282,9 @@ pub struct Migrate {
     #[arg(short, long)]
     pub force: bool,
 
-    /// Número de hilos [por defecto: núcleos disponibles, hasta 4]
-    #[arg(long, value_name = "N")]
+    /// Número de hilos, de 1 a 32 [por defecto: núcleos disponibles, hasta 4]. Cada hilo
+    /// añade en torno a 1,5 MiB de memoria
+    #[arg(long, value_name = "N", value_parser = parse_threads)]
     pub threads: Option<NonZeroUsize>,
 }
 

@@ -57,14 +57,21 @@ impl Default for ProtectionParams {
     }
 }
 
+/// Techos de los parámetros de Argon2 que se aceptan al leer un archivo de clave.
+const MAX_MEMORY_KIB: u32 = 256 * 1024;
+const MAX_ITERATIONS: u32 = 8;
+const MAX_PARALLELISM: u32 = 4;
+
 impl ProtectionParams {
     // Los parámetros se leen del archivo antes de poder autenticarlo, así que se acotan:
     // por abajo para no aceptar una protección simbólica, por arriba para que un archivo
-    // ajeno no pueda pedir memoria o tiempo sin límite.
+    // ajeno no pueda pedir memoria o tiempo sin límite. Los techos son holgados para una clave
+    // personal (por defecto, 32 MiB, 3 pasadas, 1 carril) y limitan lo que un archivo ajeno
+    // puede costar antes de comprobar la passphrase a unos 256 MiB y unos segundos.
     fn is_acceptable(self) -> bool {
-        (19 * 1024..=1024 * 1024).contains(&self.memory_kib)
-            && (1..=16).contains(&self.iterations)
-            && (1..=16).contains(&self.parallelism)
+        (19 * 1024..=MAX_MEMORY_KIB).contains(&self.memory_kib)
+            && (1..=MAX_ITERATIONS).contains(&self.iterations)
+            && (1..=MAX_PARALLELISM).contains(&self.parallelism)
     }
 
     fn derive(self, passphrase: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, Error> {
@@ -76,11 +83,7 @@ impl ProtectionParams {
         let params =
             argon2::Params::new(self.memory_kib, self.iterations, self.parallelism, Some(32))
                 .map_err(|_| Error::InvalidSecretKey("parámetros de protección fuera de rango"))?;
-        let mut key = Zeroizing::new([0u8; 32]);
-        argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
-            .hash_password_into(passphrase.as_bytes(), salt, key.as_mut())
-            .map_err(|_| io::Error::other("no se pudo derivar la clave"))?;
-        Ok(key)
+        crate::kdf::argon2id(params, passphrase.as_bytes(), salt)
     }
 }
 
@@ -147,7 +150,10 @@ impl SecretKey {
         let Some(passphrase) = passphrase else {
             text.push_str("protection: none\n");
             let encoded = Zeroizing::new(Base64::encode_string(&secret));
-            text.push_str(&format!("secret: {}\n", *encoded));
+            // Sin `format!`: crearía una copia del secreto que nadie borraría.
+            text.push_str("secret: ");
+            text.push_str(&encoded);
+            text.push('\n');
             return Ok(text);
         };
         if passphrase.chars().count() < MIN_PASSPHRASE_CHARS {

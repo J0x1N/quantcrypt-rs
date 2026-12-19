@@ -28,13 +28,21 @@ mod engine;
 mod error;
 mod header;
 mod inspect;
+mod kdf;
 mod keyfile;
 mod keys;
 mod output;
 pub mod sign;
 mod stream;
 
-pub use engine::{Decryptor, Encryptor, Progress};
+/// Solo para los tests de fuzzing y de comparación; no es parte de la API.
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzzing {
+    pub use crate::stream::differential::*;
+}
+
+pub use engine::{Decryptor, Encryptor, MAX_THREADS, Progress};
 pub use error::Error;
 pub use inspect::{Inspection, inspect};
 pub use keyfile::{
@@ -42,7 +50,7 @@ pub use keyfile::{
     write_public_file, write_secret_file,
 };
 pub use keys::{ENCRYPTION_ALGORITHM, Identity, Recipient};
-pub use output::Overwrite;
+pub use output::{Overwrite, remove_unfinished_outputs};
 
 /// Lectura de archivos `.kptn` y claves `.qc` creados con QuantCrypt 1.x.
 #[cfg(feature = "legacy")]

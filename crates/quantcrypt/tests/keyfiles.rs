@@ -4,8 +4,7 @@ use std::fs;
 
 use quantcrypt::sign::{SignatureAlgorithm, SigningKey};
 use quantcrypt::{
-    Error, Identity, KeyFile, Overwrite, ProtectionParams, SecretKey, write_public_file,
-    write_secret_file,
+    Error, Identity, KeyFile, Overwrite, ProtectionParams, SecretKey, write_secret_file,
 };
 
 const PASS: &str = "correcta caballo batería";
@@ -150,6 +149,10 @@ fn unreasonable_costs_are_refused_before_doing_any_work() {
     for params in [
         "m=4294967295 t=1 p=1",
         "m=1048577 t=1 p=1",
+        "m=1048576 t=16 p=16",
+        "m=262145 t=1 p=1",
+        "m=19456 t=9 p=1",
+        "m=19456 t=1 p=5",
         "m=19456 t=4000000 p=1",
         "m=19456 t=1 p=999",
         "m=8 t=1 p=1",
@@ -162,6 +165,15 @@ fn unreasonable_costs_are_refused_before_doing_any_work() {
             "{params}"
         );
     }
+}
+
+#[test]
+fn the_ceilings_themselves_are_accepted_when_reading() {
+    let key = SecretKey::Encryption(Identity::generate());
+    let text = key.to_key_file(Some(PASS), fast()).unwrap();
+    // Solo se interpreta el archivo: no se llega a derivar nada.
+    let at_the_limit = text.replace("m=19456 t=1 p=1", "m=262144 t=8 p=4");
+    assert!(KeyFile::parse(&at_the_limit).is_ok());
 }
 
 #[test]
@@ -209,6 +221,7 @@ fn debug_output_contains_no_key_material() {
 #[cfg(unix)]
 #[test]
 fn file_permissions() {
+    use quantcrypt::write_public_file;
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let (secret, public) = (dir.path().join("k.key"), dir.path().join("k.key.pub"));

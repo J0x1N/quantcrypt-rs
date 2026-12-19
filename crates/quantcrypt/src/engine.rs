@@ -9,6 +9,9 @@ use std::path::Path;
 use crate::output::AtomicFile;
 use crate::{Error, Identity, Overwrite, Recipient, header, stream};
 
+/// Máximo de hilos de cifrado o descifrado. Más no acelera (manda el disco) y solo gasta memoria.
+pub const MAX_THREADS: NonZeroUsize = NonZeroUsize::new(32).unwrap();
+
 /// Avance de una operación, para barras de progreso.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -40,9 +43,10 @@ impl Encryptor {
     }
 
     /// Número de hilos de cifrado. Por defecto, los núcleos disponibles hasta un máximo de 4.
+    /// Cada hilo añade en torno a 1,5 MiB de memoria; se limita a [`MAX_THREADS`].
     #[must_use]
     pub fn threads(mut self, threads: NonZeroUsize) -> Self {
-        self.threads = threads;
+        self.threads = threads.min(MAX_THREADS);
         self
     }
 
@@ -151,9 +155,10 @@ impl Decryptor {
     }
 
     /// Número de hilos de descifrado. Por defecto, los núcleos disponibles hasta un máximo de 4.
+    /// Cada hilo añade en torno a 1,5 MiB de memoria; se limita a [`MAX_THREADS`].
     #[must_use]
     pub fn threads(mut self, threads: NonZeroUsize) -> Self {
-        self.threads = threads;
+        self.threads = threads.min(MAX_THREADS);
         self
     }
 

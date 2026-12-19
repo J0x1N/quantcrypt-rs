@@ -221,6 +221,17 @@ impl SymmetricKey {
     pub fn new(bytes: [u8; 64]) -> Self {
         Self(Zeroizing::new(bytes))
     }
+
+    /// Crea la clave a partir de una porción de 64 bytes, sin dejar copias intermedias sin
+    /// borrar. `None` si no mide 64 bytes.
+    pub fn from_slice(bytes: &[u8]) -> Option<Self> {
+        let mut key = Zeroizing::new([0u8; 64]);
+        if bytes.len() != key.len() {
+            return None;
+        }
+        key.copy_from_slice(bytes);
+        Some(Self(key))
+    }
 }
 
 impl fmt::Debug for SymmetricKey {

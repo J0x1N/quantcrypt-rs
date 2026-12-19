@@ -1,11 +1,13 @@
 //! Interacción con la terminal: passphrases, progreso y Ctrl-C.
 
 use std::fs;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use zeroize::Zeroizing;
@@ -17,12 +19,27 @@ pub fn print_json(value: &serde_json::Value) {
     let _ = writeln!(io::stdout(), "{value}");
 }
 
+/// Máximo que se lee de un `--passphrase-file`: sobra para cualquier passphrase y evita que
+/// un archivo enorme, o un dispositivo sin fin, consuma memoria.
+const MAX_PASSPHRASE_FILE: u64 = 4096;
+
 fn passphrase_from_file(path: &Path) -> Result<Zeroizing<String>> {
-    let text = Zeroizing::new(
-        fs::read_to_string(path).map_err(|e| Failure::new(Kind::Error, e.to_string()).at(path))?,
-    );
-    let line = text.lines().next().unwrap_or_default();
-    Ok(Zeroizing::new(line.to_owned()))
+    let fail = |message: String| Failure::new(Kind::Error, message).at(path);
+    let file = fs::File::open(path).map_err(|e| fail(e.to_string()))?;
+    // Capacidad exacta: sin reasignaciones que dejen copias sin borrar.
+    let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_PASSPHRASE_FILE as usize + 1));
+    file.take(MAX_PASSPHRASE_FILE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| fail(e.to_string()))?;
+    if bytes.len() as u64 > MAX_PASSPHRASE_FILE {
+        return Err(fail(format!(
+            "es demasiado grande para ser una passphrase (máximo {MAX_PASSPHRASE_FILE} bytes)"
+        )));
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|_| fail("no es texto UTF-8".into()))?;
+    Ok(Zeroizing::new(
+        text.lines().next().unwrap_or_default().to_owned(),
+    ))
 }
 
 fn ask(prompt: &str, flag: &str) -> Result<Zeroizing<String>> {
@@ -48,7 +65,7 @@ pub fn existing_passphrase(file: Option<&Path>, key: &Path) -> Result<Zeroizing<
     match file {
         Some(path) => passphrase_from_file(path),
         None => ask(
-            &format!("Passphrase de {}: ", key.display()),
+            &format!("Passphrase de {}: ", shown(key)),
             "--passphrase-file",
         ),
     }
@@ -79,21 +96,148 @@ pub fn new_passphrase(file: Option<&Path>, flag: &str) -> Result<Zeroizing<Strin
     Ok(passphrase)
 }
 
-/// Convierte el primer Ctrl-C en una cancelación ordenada, que borra los temporales.
-/// Un segundo Ctrl-C termina el proceso sin esperar.
+/// Plazo que se da a la cancelación ordenada antes de forzar la salida.
+const CANCEL_GRACE: Duration = Duration::from_secs(2);
+
+/// Termina el proceso borrando antes los archivos de salida a medio escribir.
+fn abort_now() -> ! {
+    quantcrypt::remove_unfinished_outputs();
+    std::process::exit(130)
+}
+
+/// Convierte Ctrl-C, SIGTERM y SIGHUP (el cierre de la ventana en Windows) en una
+/// cancelación ordenada, que borra los temporales.
+///
+/// Si la cancelación ordenada no termina en unos segundos —por ejemplo, porque el proceso
+/// está esperando datos de una entrada que no llega—, o si llega una segunda señal, se
+/// borran los temporales y se sale con el código 130. SIGKILL y los cortes de corriente no
+/// se pueden interceptar.
 ///
 /// Se instala justo antes de empezar a procesar datos, no antes: mientras se pregunta una
 /// passphrase, Ctrl-C debe hacer lo de siempre.
 pub fn cancel_on_ctrl_c() -> Arc<AtomicBool> {
     let cancelled = Arc::new(AtomicBool::new(false));
     let flag = cancelled.clone();
-    // Si no se puede instalar, Ctrl-C conserva su comportamiento por defecto.
+    // Si no se puede instalar, las señales conservan su comportamiento por defecto.
     let _ = ctrlc::set_handler(move || {
         if flag.swap(true, Ordering::SeqCst) {
-            std::process::exit(130);
+            abort_now();
         }
+        thread::spawn(|| {
+            thread::sleep(CANCEL_GRACE);
+            abort_now();
+        });
     });
     cancelled
+}
+
+/// Escapa los caracteres de control y de dirección de texto. Un nombre de archivo es un dato
+/// ajeno: sin esto, uno con secuencias de escape puede mover el cursor, borrar la pantalla o
+/// cambiar el título de la ventana al aparecer en un mensaje.
+fn escape(text: &str, keep_newlines: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let bidi = matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        if (c.is_control() && !(keep_newlines && c == '\n')) || bidi {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Una ruta lista para mostrarla en un mensaje.
+pub fn shown(path: &Path) -> String {
+    escape(&path.to_string_lossy(), false)
+}
+
+/// Un mensaje lista para mostrarlo en la terminal. Conserva los saltos de línea propios.
+pub fn plain(text: &str) -> String {
+    escape(text, true)
+}
+
+/// Lectura de la entrada estándar que se puede cancelar.
+///
+/// Un `read` bloqueado no vuelve aunque llegue una señal. Aquí lee otro hilo, y quien llama
+/// espera con plazo y mira el indicador de cancelación: Ctrl-C con la entrada en silencio
+/// termina al momento, y limpiando, en vez de esperar a que lleguen más datos.
+pub struct Stdin {
+    /// Bloques leídos, con cuántos bytes son válidos. Un bloque vacío es el final.
+    chunks: Receiver<io::Result<(Buffer, usize)>>,
+    /// Bloques ya consumidos, que el hilo lector reutiliza en vez de reservar otros.
+    spent: Sender<Buffer>,
+    current: Option<(Buffer, usize)>,
+    position: usize,
+    cancelled: Arc<AtomicBool>,
+}
+
+type Buffer = Zeroizing<Vec<u8>>;
+
+const STDIN_CHUNK: usize = 256 * 1024;
+
+impl Stdin {
+    pub fn new(cancelled: Arc<AtomicBool>) -> Self {
+        let (sender, chunks) = sync_channel(4);
+        let (spent, spare) = channel::<Buffer>();
+        thread::spawn(move || {
+            let mut stdin = io::stdin().lock();
+            loop {
+                let mut chunk = spare
+                    .try_recv()
+                    .unwrap_or_else(|_| Zeroizing::new(vec![0u8; STDIN_CHUNK]));
+                let result = match stdin.read(&mut chunk) {
+                    Ok(n) => Ok((chunk, n)),
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => Err(e),
+                };
+                let finished = !matches!(&result, Ok((_, n)) if *n > 0);
+                // Si quien lee ya no está, se termina.
+                if sender.send(result).is_err() || finished {
+                    return;
+                }
+            }
+        });
+        Self {
+            chunks,
+            spent,
+            current: None,
+            position: 0,
+            cancelled,
+        }
+    }
+}
+
+impl Read for Stdin {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if let Some((chunk, len)) = &self.current {
+                if self.position < *len {
+                    let n = buf.len().min(len - self.position);
+                    buf[..n].copy_from_slice(&chunk[self.position..self.position + n]);
+                    self.position += n;
+                    return Ok(n);
+                }
+                if let Some((chunk, _)) = self.current.take() {
+                    // El hilo lector puede haber terminado ya: no importa.
+                    let _ = self.spent.send(chunk);
+                }
+            }
+            if self.cancelled.load(Ordering::SeqCst) {
+                return Err(io::Error::other("operación cancelada"));
+            }
+            match self.chunks.recv_timeout(Duration::from_millis(50)) {
+                Ok(Ok((_, 0))) => return Ok(0),
+                Ok(Ok(chunk)) => {
+                    self.current = Some(chunk);
+                    self.position = 0;
+                }
+                Ok(Err(e)) => return Err(e),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Ok(0),
+            }
+        }
+    }
 }
 
 /// Línea de progreso en stderr. No escribe nada si stderr no es una terminal.
@@ -101,6 +245,8 @@ pub struct Meter {
     enabled: bool,
     cancelled: Arc<AtomicBool>,
     last: Option<Instant>,
+    /// Longitud de lo último que se dibujó, para borrarlo sin secuencias ANSI.
+    width: usize,
 }
 
 impl Meter {
@@ -109,7 +255,22 @@ impl Meter {
             enabled: !quiet && io::stderr().is_terminal(),
             cancelled,
             last: None,
+            width: 0,
         }
+    }
+
+    /// El texto con que se redibuja la línea: `\r`, la línea y espacios que tapan lo que
+    /// quedara de la anterior. No usa `\x1b[K`: las consolas de Windows antiguas no
+    /// interpretan secuencias ANSI.
+    fn frame(&mut self, line: &str) -> String {
+        let width = line.chars().count();
+        let pad = self.width.saturating_sub(width);
+        self.width = width;
+        format!("\r{line}{:pad$}", "")
+    }
+
+    fn draw(&mut self, line: &str) {
+        eprint!("{}", self.frame(line));
     }
 
     pub fn update(&mut self, label: &str, done: u64, total: Option<u64>) -> ControlFlow<()> {
@@ -125,9 +286,9 @@ impl Meter {
             match total {
                 Some(total) if total > 0 => {
                     let percent = (done.min(total) as u128 * 100 / total as u128) as u64;
-                    eprint!("\r\x1b[K{label}  {percent:3} %  {mib} MiB");
+                    self.draw(&format!("{label}  {percent:3} %  {mib} MiB"));
                 }
-                _ => eprint!("\r\x1b[K{label}  {mib} MiB"),
+                _ => self.draw(&format!("{label}  {mib} MiB")),
             }
         }
         ControlFlow::Continue(())
@@ -137,7 +298,44 @@ impl Meter {
 impl Drop for Meter {
     fn drop(&mut self) {
         if self.enabled && self.last.is_some() {
-            eprint!("\r\x1b[K");
+            eprint!("\r{:width$}\r", "", width = self.width);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_control_sequences_are_escaped() {
+        let hostile = "a\u{1b}]0;titulo\u{7}b\u{1b}[2Jc\rd\u{9b}e\u{202e}f\u{7f}";
+        for text in [shown(Path::new(hostile)), plain(hostile)] {
+            assert!(
+                !text.chars().any(|c| c.is_control() || c == '\u{202e}'),
+                "{text:?}"
+            );
+            assert!(text.contains("\\u{1b}") && text.contains("\\u{202e}"));
+        }
+        // Las letras, los acentos y el resto de Unicode se dejan como están.
+        assert_eq!(shown(Path::new("año/ñandú 日本.age")), "año/ñandú 日本.age");
+    }
+
+    #[test]
+    fn only_messages_keep_their_own_line_breaks() {
+        assert_eq!(plain("uno\ndos"), "uno\ndos");
+        assert_eq!(shown(Path::new("uno\ndos")), "uno\\u{a}dos");
+    }
+
+    #[test]
+    fn the_progress_line_redraws_without_ansi_sequences() {
+        let mut meter = Meter::new(false, Arc::new(AtomicBool::new(false)));
+        let long = meter.frame("Cifrando  100 %  1024 MiB");
+        let short = meter.frame("Cifrando    5 %  51 MiB");
+        assert!(long.starts_with('\r') && short.starts_with('\r'));
+        assert!(!long.contains('\u{1b}') && !short.contains('\u{1b}'));
+        // La línea corta tapa a la larga con espacios.
+        assert_eq!(short.chars().count(), 1 + long.chars().count() - 1);
+        assert!(short.ends_with(' '));
     }
 }
