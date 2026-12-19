@@ -49,14 +49,16 @@ Reglas transversales:
 
 ## 4. Roadmap
 
+Estado a 17-12-2026.
+
 | Fase | Estado |
 |---|---|
-| 0 · Cimientos | ✅ Implementada. Pendiente: primera ejecución de la CI en GitHub |
+| 0 · Cimientos | ✅ Terminada |
 | 1 · Lector v1 | ✅ Terminada |
-| 2 · Cifrado nuevo | ⬜ Siguiente |
-| 3 · Firmas | ⬜ |
-| 4 · CLI | ⬜ |
-| 5 · Endurecimiento y release 1.0 | ⬜ |
+| 2 · Cifrado nuevo | ✅ Terminada |
+| 3 · Firmas | ✅ Terminada |
+| 4 · CLI | ✅ Implementada. Pendiente: ver sus tests en la CI |
+| 5 · Endurecimiento y release 1.0 | ⬜ Siguiente |
 | 6 · Aplicación gráfica | ⬜ |
 
 El tamaño es relativo entre fases (S, M, L). Cada fase termina en algo comprobable y no se pasa a la siguiente sin su criterio de salida.
@@ -69,7 +71,7 @@ El tamaño es relativo entre fases (S, M, L). Cada fase termina en algo comproba
 **Criterio de salida y resultado:**
 - Los crates hacen lo que se esperaba de ellos, incluidos `ml-kem` con claves expandidas y `age` con claves poscuánticas. No hubo que cambiar ninguno.
 - `fmt`, `clippy -D warnings`, tests y `cargo deny check` pasan en local (macOS arm64).
-- **Pendiente:** ver la CI en verde en los tres sistemas. Los workflows están escritos y no se han ejecutado todavía en GitHub; Linux, Windows y el MSRV (1.89) están por comprobar.
+- En GitHub Actions pasan lint, `cargo deny`, fuzzing, MSRV (1.89) y los tests en Linux y Windows. El job de macOS no ha llegado a ejecutarse todavía (GitHub lo canceló sin asignarle máquina); los tests en macOS pasan en local.
 
 ### Fase 1 · Lector v1 — M ✅
 - KMAC256, KKDF, EAX con nonce de 64 bytes, parser de `.kptn` y de claves `.qc`.
@@ -81,30 +83,37 @@ El tamaño es relativo entre fases (S, M, L). Cada fase termina en algo comproba
 - Las garantías de integridad y de escritura segura están cubiertas por tests.
 - 1 GiB en ≤ 4 s en el M1 de referencia: **2,7 s** (3,1 s con ML-KEM). Ver [03-benchmarks.md](03-benchmarks.md#resultados-en-rust-fase-1).
 
-### Fase 2 · Cifrado nuevo — M
+### Fase 2 · Cifrado nuevo — M ✅
 - Generación de claves; claves privadas protegidas con passphrase (Argon2id) y permisos `0600`.
 - Cifrar y descifrar en streaming con el formato de D1. Uno o varios destinatarios.
 - `migrate`: v1 → formato nuevo.
 
-**Sale cuando:**
-- roundtrip verificado con *property tests* sobre tamaños arbitrarios;
-- cualquier bit alterado, truncamiento o reordenación hace fallar el descifrado y no deja salida en disco;
-- si D1 = age: interoperabilidad en ambos sentidos con otra implementación de age;
-- 1 GiB en **≤ 2 s** y RAM pico **< 50 MiB** en el M1 de referencia (hoy: 12 s y ~1,2 GiB).
+La cabecera y los destinatarios los gestiona el crate `age`. La capa STREAM (los bloques de 64 KiB) es propia, para poder repartirla entre núcleos: con la del crate, 1 GiB tardaba 2,4 s. Produce byte a byte lo mismo.
 
-### Fase 3 · Firmas — S
-- ML-DSA 44/65/87 para firmar y verificar. SLH-DSA opcional tras una feature.
-- Archivo de firma autodescriptivo: versión, algoritmo, identificador de clave.
+**Criterio de salida y resultado:**
+- Roundtrip con *property tests* sobre tamaños arbitrarios: ✅
+- Bits alterados, truncamientos y reordenaciones hacen fallar el descifrado y no dejan salida en disco: ✅. Además pasan los vectores oficiales de age para esta capa ([C2SP/CCTV](https://github.com/C2SP/CCTV): 37/37 aplicables, 33 de ellos en `cargo test`).
+- Interoperabilidad en ambos sentidos con age de Go 1.4.0: ✅ 88/88 archivos idénticos ([`tests/interop.py`](../tests/interop.py)), y una muestra congelada en `cargo test`.
+- 1 GiB en ≤ 2 s y RAM pico < 50 MiB en el M1 de referencia: ✅ **0,57 s y 15 MiB** cifrando; **0,49 s y 14 MiB** descifrando; **0,65 s y 47 MiB** con la clave protegida por passphrase. Ver [03-benchmarks.md](03-benchmarks.md#resultados-con-el-formato-nuevo-fases-2-a-4).
+
+### Fase 3 · Firmas — S ✅
+- ML-DSA 44/65/87 para firmar y verificar.
+- Archivo de firma autodescriptivo: versión, algoritmo, identificador de clave. Ver [08-uso.md § Formatos](08-uso.md#formatos).
 - Verificación de firmas ML-DSA v1, marcadas como *legacy* en la salida.
+- SLH-DSA era opcional y no se ha incluido.
 
-**Sale cuando:** pasan los vectores de NIST ACVP y las firmas del corpus v1.
+**Criterio de salida y resultado:**
+- Vectores de NIST ACVP: ✅ 75 de generación de claves, 15 de firma determinista y 45 de verificación.
+- Firmas del corpus v1: ✅
 
-### Fase 4 · CLI — S/M
-- `keygen`, `encrypt`, `decrypt`, `sign`, `verify`, `migrate`, `inspect`.
+### Fase 4 · CLI — S/M ✅
+- `keygen`, `key`, `encrypt`, `decrypt`, `sign`, `verify`, `migrate`, `inspect`. Ver la [guía de uso](08-uso.md).
 - Valores por defecto seguros para los archivos de salida; códigos de salida documentados; `--json` para scripts.
 - `stdin`/`stdout` para usarse en tuberías.
 
-**Sale cuando:** hay tests de integración del binario para cada comando, incluidos sus casos de error, en los tres sistemas.
+**Criterio de salida y resultado:**
+- Tests de integración del binario para cada comando, incluidos sus casos de error: ✅ 65 tests, pasan en macOS arm64.
+- **Pendiente:** verlos pasar en Linux y Windows, que será con la primera ejecución de la CI sobre esta rama.
 
 ### Fase 5 · Endurecimiento y release 1.0 — M
 - Campañas largas de fuzzing; revisión de canales laterales en lo que sea código propio.
@@ -149,4 +158,4 @@ El tamaño es relativo entre fases (S, M, L). Cada fase termina en algo comproba
 
 ## 7. Siguiente paso concreto
 
-Fase 2, empezando por generar claves y hacer el roundtrip cifrar/descifrar con `age` en streaming, con pruebas de interoperabilidad contra otra implementación de age desde el principio.
+Fase 5. Por orden: ver la CI en verde en los tres sistemas, escribir el modelo de amenazas y `SECURITY.md`, y preparar el material para la revisión externa. Hasta esa revisión, el proyecto no debe recomendarse para datos reales.

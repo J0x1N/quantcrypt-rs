@@ -209,6 +209,21 @@ impl Decryptor {
         Ok(metadata)
     }
 
+    /// Descifra `input` hacia `output`, sin pasar por ningún archivo intermedio.
+    ///
+    /// No se escribe nada hasta haber autenticado el archivo completo. Si devuelve un
+    /// error después de eso (por ejemplo, porque la entrada cambió a mitad), lo que ya se
+    /// haya escrito está incompleto y quien llama debe descartarlo.
+    pub fn decrypt_to_writer(
+        &self,
+        mut input: impl Read + Seek,
+        output: &mut impl Write,
+        mut progress: impl FnMut(Progress) -> ControlFlow<()>,
+    ) -> Result<Metadata, Error> {
+        let session = self.authenticate(&mut input, &mut progress)?;
+        session.decrypt_into(&mut input, output, &mut progress)
+    }
+
     /// Descifra en memoria. Pensado para archivos pequeños.
     pub fn decrypt_to_vec(
         &self,

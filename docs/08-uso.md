@@ -1,0 +1,216 @@
+# 08 · Guía de uso
+
+Cómo cifrar, descifrar, firmar y migrar archivos con la herramienta `quantcrypt`, qué hay dentro de cada archivo que escribe y qué no hace.
+
+> [!WARNING]
+> Proyecto en desarrollo y sin auditar. No lo uses todavía como única protección de datos importantes.
+
+## Instalación
+
+Hace falta [Rust](https://rustup.rs) 1.89 o posterior.
+
+```bash
+cargo install --locked --path crates/quantcrypt-cli
+```
+
+Instala el binario `quantcrypt`. `quantcrypt <comando> --help` describe cada comando.
+
+## Claves
+
+```bash
+quantcrypt keygen -o ana.key                  # para cifrar (ML-KEM-768 + X25519)
+quantcrypt keygen -o ana-firma.key --sign     # para firmar (ML-DSA-65)
+quantcrypt keygen -o ci.key --sign=ml-dsa-87   # para firmar, otro nivel
+```
+
+Cada `keygen` crea dos archivos: la clave secreta, con permisos `0600`, y la pública al lado, con `.pub`. Nunca sobrescribe una clave existente.
+
+La clave secreta se cifra con una passphrase, que se pide por terminal. En scripts se pasa con `--passphrase-file ARCHIVO` (primera línea del archivo). `--no-passphrase` la guarda en claro y hay que pedirlo expresamente. No existe forma de pasar una passphrase como argumento: quedaría en el historial y en la lista de procesos.
+
+```bash
+quantcrypt key show ana.key                   # tipo, identificador, clave pública
+quantcrypt key passwd ana.key                 # cambiar, poner o quitar la passphrase
+quantcrypt key export ana.key -o ana-age.txt  # sacarla en formato age, SIN cifrar
+```
+
+**Sin la clave secreta, o sin su passphrase, lo cifrado no se puede recuperar.** Guarda una copia.
+
+## Cifrar y descifrar
+
+```bash
+quantcrypt encrypt -R ana.key.pub informe.pdf             # → informe.pdf.age
+quantcrypt decrypt -i ana.key informe.pdf.age             # → informe.pdf
+quantcrypt decrypt -i ana.key informe.pdf.age -o otro.pdf
+```
+
+- `-R` lee destinatarios de un archivo; `-r age1pq1…` los toma del argumento. Ambos se pueden repetir, hasta 64 destinatarios: cualquiera de ellos podrá descifrar.
+- `-i` se puede repetir: se prueban todas las claves dadas.
+- Si el archivo de salida existe, el comando se detiene. `--force` lo reemplaza.
+- La entrada y la salida no pueden ser el mismo archivo, ni con `--force`.
+- La salida se escribe en un temporal y solo aparece con su nombre cuando está completa. Si falla la autenticación, se llena el disco o pulsas Ctrl-C, no queda nada a medias y lo que hubiera antes sigue intacto.
+
+Con `-` se usan la entrada y la salida estándar:
+
+```bash
+tar c proyecto | quantcrypt encrypt -R ana.key.pub -o proyecto.tar.age
+quantcrypt decrypt -i ana.key proyecto.tar.age -o - | tar t
+```
+
+Al descifrar hacia la salida estándar no hay temporal que descartar: solo se emiten bloques autenticados, pero si el archivo está truncado o dañado más adelante, el programa receptor ya habrá recibido el principio. **Comprueba el código de salida** (en un *pipe*, con `set -o pipefail`), o descifra a un archivo.
+
+## Firmar y verificar
+
+```bash
+quantcrypt sign -k ana-firma.key informe.pdf                  # → informe.pdf.qsig
+quantcrypt verify -p ana-firma.key.pub informe.pdf            # busca informe.pdf.qsig
+quantcrypt verify -p ana-firma.key.pub informe.pdf -s otra.qsig
+```
+
+Firmar y cifrar son independientes, con claves distintas. Un archivo age no dice quién lo cifró —cualquiera que tenga tu clave pública puede cifrarte algo—; si eso importa, pide además una firma.
+
+Las firmas ML-DSA hechas con QuantCrypt 1.x se comprueban con `--legacy` y la clave pública `.qc` original:
+
+```bash
+quantcrypt verify --legacy -p clave-publica.qc -s informe.sig informe.pdf
+```
+
+## Migrar archivos de QuantCrypt 1.x
+
+`migrate` descifra un `.kptn` y lo vuelve a cifrar en formato age en una sola operación, sin dejar el contenido en claro en el disco.
+
+```bash
+# Archivo hecho con ML-KEM (KryptonKEM)
+quantcrypt migrate --old-key mlkem-secreta.qc -R ana.key.pub informe.kptn   # → informe.age
+
+# Archivo hecho con clave simétrica (KryptonFile)
+quantcrypt migrate --old-symmetric-key clave.bin -R ana.key.pub informe.kptn -o informe.pdf.age
+```
+
+El `.kptn` no se modifica ni se borra. Comprueba que el archivo nuevo se descifra bien antes de borrarlo tú.
+
+Si al cifrarlo se usaron opciones distintas de las de por defecto, hay que repetirlas: `--context`, `--chunk-size` y `--kdf`. Están explicadas en [06 · Compatibilidad](06-compatibilidad.md).
+
+El archivo nuevo no guarda el nombre original que llevaban algunos `.kptn` en su cabecera. El nombre de salida lo eliges tú.
+
+## Saber qué es un archivo
+
+```bash
+quantcrypt inspect informe.pdf.age
+```
+
+Reconoce archivos age, claves y firmas de QuantCrypt-RS, y archivos y claves de QuantCrypt 1.x. No pide ninguna clave ni descifra nada, así que lo que muestra **no está autenticado**.
+
+## Uso desde scripts
+
+`--json` escribe el resultado, o el error, como un objeto JSON en la salida estándar, con `"ok": true` o `"ok": false` y `error.code`. No se puede combinar con `-o -`. `--quiet` quita progreso y avisos. Sin un terminal, la herramienta nunca se queda esperando una passphrase: falla con código 6.
+
+| Código | Significado |
+|---:|---|
+| 0 | Todo bien |
+| 1 | Error de archivos, permisos, disco u otro |
+| 2 | Argumentos incorrectos |
+| 3 | No se pudo descifrar: clave equivocada, archivo dañado o no es un archivo age |
+| 4 | La firma no es válida, o es de otra clave |
+| 5 | El archivo de salida ya existe |
+| 6 | Passphrase incorrecta o no disponible |
+| 130 | Cancelado con Ctrl-C |
+
+## Usar la biblioteca
+
+Todo lo que hace la herramienta está en el crate `quantcrypt`:
+
+```rust
+use std::ops::ControlFlow::Continue;
+use std::path::Path;
+
+use quantcrypt::{Decryptor, Encryptor, Identity, Overwrite};
+
+fn main() -> Result<(), quantcrypt::Error> {
+    let identity = Identity::generate();
+    let (original, cifrado, copia) =
+        (Path::new("informe.pdf"), Path::new("informe.pdf.age"), Path::new("copia.pdf"));
+
+    // El último argumento recibe el progreso; devolver `Break` cancela la operación.
+    Encryptor::new(vec![identity.recipient()])
+        .encrypt_file(original, cifrado, Overwrite::Deny, |_| Continue(()))?;
+
+    Decryptor::new(vec![identity])
+        .decrypt_file(cifrado, copia, Overwrite::Deny, |_| Continue(()))?;
+    Ok(())
+}
+```
+
+`cargo doc -p quantcrypt --open` abre la documentación de la API.
+
+## Formatos
+
+### Archivos cifrados
+
+[age v1](https://c2sp.org/age), binario, con destinatarios `mlkem768x25519` (X-Wing: ML-KEM-768 y X25519 combinados; hay que romper los dos). No hay ninguna extensión propia: un archivo cifrado aquí se abre con `age` 1.3 o posterior, y al revés.
+
+```bash
+# De QuantCrypt-RS a age
+quantcrypt key export ana.key -o ana-age.txt
+age -d -i ana-age.txt informe.pdf.age > informe.pdf
+
+# De age a QuantCrypt-RS
+age-keygen -pq -o luis.txt
+age -r "$(age-keygen -y luis.txt)" -o nota.age nota.txt
+quantcrypt decrypt -i luis.txt nota.age
+```
+
+### Clave pública de cifrado
+
+La cadena `age1pq1…` de age, en una línea.
+
+### Clave secreta
+
+Texto, igual para claves de cifrado y de firma:
+
+```text
+quantcrypt-secret-key/v1
+algorithm: mlkem768x25519
+public: age1pq1…
+protection: argon2id m=32768 t=3 p=1
+salt: <base64, 16 bytes>
+nonce: <base64, 24 bytes>
+secret: <base64>
+```
+
+`secret` está cifrado con XChaCha20-Poly1305, con una clave derivada de la passphrase con Argon2id (32 MiB, 3 pasadas). Todas las líneas anteriores van autenticadas. Sin passphrase, `protection: none` y no hay `salt` ni `nonce`. Al leer se rechazan parámetros por debajo de 19 MiB o por encima de 1 GiB, 16 pasadas o 16 carriles.
+
+### Clave pública de firma
+
+```text
+quantcrypt-public-key/v1
+algorithm: ml-dsa-65
+key: <base64, clave pública de FIPS 204>
+```
+
+### Firma
+
+```text
+quantcrypt-signature/v1
+algorithm: ml-dsa-65
+key-id: <32 caracteres hexadecimales>
+signature: <base64, firma de FIPS 204>
+```
+
+Es ML-DSA puro (FIPS 204), aleatorizado, con contexto `quantcrypt-rs/file-signature/v1`, sobre este mensaje:
+
+```text
+"quantcrypt-signature/v1\n" ‖ algoritmo ‖ "\n" ‖ key-id ‖ "\n" ‖ SHA3-512(archivo)
+```
+
+El `key-id` son los primeros 16 bytes, en hexadecimal, de SHA3-256 sobre el algoritmo y la clave pública. La firma cubre el contenido del archivo, no su nombre ni sus fechas.
+
+## Límites conocidos
+
+- **Sin auditoría externa.** Además, `ml-dsa`, el soporte poscuántico del crate `age` y varias de sus dependencias son recientes.
+- **Solo claves poscuánticas.** No se cifra para claves age clásicas (`age1…` sin `pq`), claves SSH ni plugins.
+- **No se lee el formato age con armadura** (`-----BEGIN AGE ENCRYPTED FILE-----`), ni archivos cifrados solo con passphrase (`age -p`).
+- **Un archivo age no autentica a quien lo envía.** Para eso están las firmas.
+- **No se ocultan el tamaño ni el número de destinatarios.** El tamaño del archivo cifrado revela el del original.
+- **Hasta 64 destinatarios** y 128 KiB de cabecera.
+- **En Windows no se ajustan las ACL** de los archivos de clave secreta: heredan los permisos de la carpeta.
+- **La memoria crece con `--threads`.** Con el valor por defecto (hasta 4), descifrar con una clave protegida usa unos 47 MiB; con 8 hilos, unos 53 MiB.

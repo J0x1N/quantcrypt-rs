@@ -1,18 +1,24 @@
-//! Herramienta de terminal. Los comandos se implementan en la fase 4 del plan de migración.
+//! Herramienta de terminal de QuantCrypt-RS. Capa fina sobre la biblioteca `quantcrypt`:
+//! aquí solo hay argumentos, preguntas, mensajes y códigos de salida.
 #![forbid(unsafe_code)]
 
-fn main() -> std::process::ExitCode {
-    let version = env!("CARGO_PKG_VERSION");
-    match std::env::args().nth(1).as_deref() {
-        Some("--version" | "-V") => {
-            println!("quantcrypt {version}");
-            std::process::ExitCode::SUCCESS
-        }
-        _ => {
-            eprintln!(
-                "quantcrypt {version}: la herramienta de terminal todavía no está implementada."
-            );
-            std::process::ExitCode::from(2)
+mod args;
+mod commands;
+mod failure;
+mod ui;
+
+use std::process::ExitCode;
+
+use clap::Parser;
+
+fn main() -> ExitCode {
+    let cli = args::Cli::parse();
+    let json = cli.json;
+    match commands::run(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(failure) => {
+            failure.report(json);
+            ExitCode::from(failure.code())
         }
     }
 }

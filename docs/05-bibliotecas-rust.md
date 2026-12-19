@@ -1,6 +1,6 @@
 # 05 · Bibliotecas Rust para sustituir las dependencias
 
-Versiones, fechas y advisories consultados en crates.io y [OSV/RustSec](https://osv.dev) el **16-12-2026**. Se han inspeccionado además las fuentes publicadas de `eax`, `ml-kem`, `ml-dsa`, `cshake`, `fn-dsa` y `age` para los puntos de compatibilidad. **Actualización tras las fases 0 y 1:** `ml-kem`, `aes`, `ctr`, `cmac`, `aes-siv`, `cshake`, `sha3` y `argon2` están integrados en `quantcrypt-legacy` y validados contra el original; `age` 0.13 está probado con destinatarios poscuánticos en `crates/quantcrypt/tests/age_pq.rs`. Versiones exactas en `Cargo.lock`. Los de firmas, CLI y GUI siguen sin integrar.
+Versiones, fechas y advisories consultados en crates.io y [OSV/RustSec](https://osv.dev) el **16-12-2026**. Se han inspeccionado además las fuentes publicadas de `eax`, `ml-kem`, `ml-dsa`, `cshake`, `fn-dsa` y `age` para los puntos de compatibilidad. **Actualización tras las fases 0 a 4:** todo lo que no es GUI está integrado. `quantcrypt-legacy` usa `ml-kem`, `aes`, `ctr`, `cmac`, `aes-siv`, `cshake`, `sha3` y `argon2`, validados contra el original. `quantcrypt` usa `age` 0.13 (cabecera y destinatarios; la capa STREAM es propia, en paralelo, validada contra `age` de Go y los vectores oficiales de C2SP), `chacha20poly1305` 0.11, `hkdf` 0.13, `sha2` 0.11 y `ml-dsa` 0.1.3 (validado con vectores de NIST ACVP). La CLI usa `clap`, `rpassword`, `ctrlc` y `serde_json`. Versiones exactas en `Cargo.lock`.
 
 ## 1. Recomendación
 
@@ -62,7 +62,7 @@ Ninguna es incuestionable. Por eso ML-DSA debe ir detrás de un *trait* propio, 
 - que los archivos se puedan abrir con otras implementaciones de age, sin depender de este proyecto;
 - no tener que diseñar ni defender un protocolo propio.
 
-Límites: es ML-KEM-**768** (categoría 3 de NIST), no 1024 como pide CNSA 2.0, y la API del crate sigue siendo 0.x. Es la decisión principal pendiente; ver [07-plan-de-migracion.md](07-plan-de-migracion.md#2-decisiones-a-tomar-antes-de-empezar).
+Límites: es ML-KEM-**768** (categoría 3 de NIST), no 1024 como pide CNSA 2.0, y la API del crate sigue siendo 0.x. Se aprobó así (D1); ver [07-plan-de-migracion.md](07-plan-de-migracion.md#2-decisiones).
 
 ## 3. Trampas detectadas
 

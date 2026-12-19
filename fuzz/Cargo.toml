@@ -9,6 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+quantcrypt = { path = "../crates/quantcrypt" }
 quantcrypt-legacy = { path = "../crates/quantcrypt-legacy" }
 
 [[bin]]
@@ -28,6 +29,27 @@ bench = false
 [[bin]]
 name = "armored_key"
 path = "fuzz_targets/armored_key.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "age_file"
+path = "fuzz_targets/age_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "key_file"
+path = "fuzz_targets/key_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "signature_file"
+path = "fuzz_targets/signature_file.rs"
 test = false
 doc = false
 bench = false

@@ -70,7 +70,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [kptn_symmetric, kptn_kem, armored_key]
+        target: [kptn_symmetric, kptn_kem, armored_key, age_file, key_file, signature_file]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -82,6 +82,9 @@ jobs:
           mkdir -p "fuzz/corpus/$TARGET"
           case "$TARGET" in
             armored_key) cp tests/fixtures/v1/keys/*.qc "fuzz/corpus/$TARGET/" ;;
+            age_file) cp tests/fixtures/age/*.age "fuzz/corpus/$TARGET/" ;;
+            # Sin semillas: son formatos de texto cortos.
+            key_file | signature_file) ;;
             *) find tests/fixtures/v1/files -name '*.kptn' -size -40k -exec cp {} "fuzz/corpus/$TARGET/" \; ;;
           esac
         env:

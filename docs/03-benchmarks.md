@@ -1,6 +1,6 @@
 # 03 · Benchmarks
 
-Las primeras secciones miden el original en Python. Los resultados del lector en Rust están en [Resultados en Rust](#resultados-en-rust-fase-1).
+Las primeras secciones miden el original en Python. Después vienen el [lector de `.kptn` en Rust](#resultados-en-rust-fase-1) (fase 1) y el [formato nuevo](#resultados-con-el-formato-nuevo-fases-2-a-4) (fases 2 a 4), que es la comparación completa.
 
 ## El original
 
@@ -83,22 +83,76 @@ Cómo leerlo:
 - **En archivos pequeños con clave pública no hay mejora** (unos 30 ms más lento): casi todo el tiempo es ese Argon2, y la implementación en C de argon2-cffi es algo más rápida que el crate `argon2`.
 - El cifrado no se compara: QuantCrypt-RS no escribe `.kptn`.
 
+## Resultados con el formato nuevo (fases 2 a 4)
+
+age v1 con claves X-Wing (ML-KEM-768 + X25519), mismo M1, todas las variantes alternadas sobre los mismos archivos en una sola sesión. Datos completos: [summary.md](../benchmarks/results/age-0.1.0_apple-m1/summary.md) · [raw.json](../benchmarks/results/age-0.1.0_apple-m1/raw.json)
+
+### El objetivo
+
+| 1 GiB, configuración por defecto | Tiempo (mediana) | Peor de 7 | RAM pico | Objetivo |
+|---|---:|---:|---:|---|
+| Cifrar | **0,57 s** | 0,88 s | **15 MiB** | < 2 s y < 50 MiB ✅ |
+| Descifrar, clave sin passphrase | **0,49 s** | 0,77 s | **14 MiB** | < 2 s y < 50 MiB ✅ |
+| Descifrar, clave con passphrase | **0,65 s** | 1,34 s | **47 MiB** | < 2 s y < 50 MiB ✅ |
+
+Tiempos de proceso completo, incluidos el arranque, el `fsync` final y, en la última fila, el Argon2id que abre la clave (32 MiB, 3 pasadas).
+
+### Frente a QuantCrypt Python
+
+| Tamaño | Operación | Python, simétrico | Python, ML-KEM-1024 | QuantCrypt-RS | Mejora |
+|---:|---|---:|---:|---:|---:|
+| 1 MiB | Cifrar | 0,013 s · 65 MiB | 0,169 s · 1.089 MiB | 0,011 s · 8 MiB | 1,2× / 15× |
+| 1 MiB | Descifrar | 0,013 s · 65 MiB | 0,171 s · 1.089 MiB | 0,010 s · 8 MiB | 1,3× / 17× |
+| 100 MiB | Cifrar | 1,14 s · 72 MiB | 1,29 s · 1.096 MiB | 0,095 s · 15 MiB | 12× / 14× |
+| 100 MiB | Descifrar | 1,15 s · 70 MiB | 1,31 s · 1.094 MiB | 0,091 s · 14 MiB | 13× / 14× |
+| 1 GiB | Cifrar | 12,07 s · 153 MiB | 12,42 s · 1.177 MiB | 0,57 s · 15 MiB | **21× / 22×** |
+| 1 GiB | Descifrar | 12,63 s · 129 MiB | 12,45 s · 1.153 MiB | 0,49 s · 14 MiB | **26× / 25×** |
+
+La columna de mejora compara con cada modo de Python, en ese orden. El que equivale a lo que hace QuantCrypt-RS (cifrar para una clave pública) es ML-KEM.
+
+### Qué se debe a Rust y qué al formato
+
+Cambiar de lenguaje, cambiar de formato y paralelizar son tres cosas distintas. Se han medido por separado, sobre 1 GiB:
+
+| Paso | Cifrar | Descifrar |
+|---|---:|---:|
+| Python, `.kptn` | 12,06 s | 12,63 s |
+| **1. Rust**, mismo algoritmo | 1,55 s — **7,8×** | 2,60 s — **4,9×** |
+| **2. Formato age**, Rust, 1 hilo | 1,61 s — **1,0×** | 1,58 s — **1,6×** |
+| **3. Varios núcleos**, Rust, age, 4 hilos | 0,57 s — **2,9×** | 0,49 s — **3,2×** |
+| **Total** | **21×** | **26×** |
+
+- **La mayor parte es Rust.** Las mismas primitivas (AES-256-EAX y cSHAKE256) pasan a usar las instrucciones AES del procesador.
+- **El formato nuevo casi no acelera el cifrado por sí solo.** ChaCha20-Poly1305 en un hilo tarda lo mismo que v1 en dos (v1 calcula su máscara en un hilo auxiliar). Sí gasta un tercio menos de CPU: 1,80 s frente a 2,68 s.
+- **En descifrado el formato aporta 1,6×**, porque v1 obliga a leer el archivo dos veces (autenticar y luego descifrar) y age autentica bloque a bloque en una sola pasada.
+- **Paralelizar da otro 3×**, y también es mérito del formato: los bloques de age son independientes. El CMAC de v1 es secuencial y no se puede repartir.
+- **Lo que más aporta el formato no es tiempo, es RAM con clave pública**: de 1.153 MiB a 14 MiB, porque desaparece el Argon2id de 1 GiB que v1 ejecutaba en cada archivo.
+
+### Método
+
+- 7 repeticiones por variante en Rust a 100 MiB y 1 GiB, 3 o 5 en Python, 10 a 1 MiB.
+- Python se cronometra alrededor de la llamada a la librería, sin intérprete ni imports y sin `fsync`; Rust, como proceso completo y con `fsync`. Las diferencias de método van en contra de Rust.
+- El paso 1 en descifrado es el lector real sobre el mismo `.kptn`. En cifrado no existe ese programa, porque QuantCrypt-RS no escribe `.kptn`: se mide [`v1_cost`](../crates/quantcrypt-legacy/examples/v1_cost.rs), que hace el mismo trabajo por byte sin producir un archivo válido. No incluye cabecera ni relleno, que a este tamaño son despreciables.
+- Caché de disco caliente. Con discos lentos o de red, manda el disco y la ventaja de paralelizar se reduce.
+- En archivos pequeños con clave protegida, manda abrir la clave: 1 MiB tarda 0,051 s, de los que unos 40 ms son Argon2id.
+
 ## Reproducir
 
 ```bash
 ./benchmarks/setup.sh                # una vez
-./benchmarks/run.sh                  # ~3–4 min en un M1; necesita ~3,5 GiB libres
+./benchmarks/run.sh                  # solo el original: ~3–4 min en un M1, ~3,5 GiB libres
 ./benchmarks/run.sh --quick          # prueba del arnés, ~5 s
 
 # desglose por primitivas (~15 s)
 uv run --python 3.13 --with pycryptodomex==3.21.0 --with cryptography benchmarks/profile_primitives.py
-```
 
-Cada ejecución guarda `raw.json` y `summary.md` en `benchmarks/results/<fecha>/`.
+# formato nuevo frente a Python, con el desglose (~12 min en un M1, ~7 GiB libres)
+cargo build --release --locked -p quantcrypt-cli
+cargo build --release --locked -p quantcrypt-legacy --example decrypt --example v1_cost
+benchmarks/.work/src/.venv/bin/python benchmarks/bench_age.py
 
-Comparación con Rust (~3 min en un M1):
-
-```bash
-cargo build --release --locked -p quantcrypt-legacy --example decrypt
+# solo el lector de .kptn frente a Python (~3 min)
 benchmarks/.work/src/.venv/bin/python benchmarks/bench_rust.py
 ```
+
+Cada ejecución guarda `raw.json` y `summary.md` en `benchmarks/results/<fecha>/`. En un portátil, lanza los largos con `caffeinate -i` delante: si el equipo se duerme, los tiempos no valen.

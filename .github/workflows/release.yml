@@ -1,7 +1,7 @@
 # Compila binarios para los tres sistemas y los deja como artefactos de la ejecución.
 # No publica nada: ni releases de GitHub ni paquetes en crates.io.
 #
-# Hasta que exista la CLI (fase 4), el binario útil es `decrypt`, el lector de .kptn.
+# El binario es `quantcrypt`, la herramienta de terminal.
 # Se lanza a mano o con un tag `rs-v*` (el prefijo evita chocar con los tags del original).
 name: Build
 
@@ -27,16 +27,16 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --no-self-update
       - run: cargo +stable test --workspace --release --locked
-      - run: cargo +stable build --release --locked -p quantcrypt-legacy --example decrypt
+      - run: cargo +stable build --release --locked -p quantcrypt-cli
       - name: Reunir archivos
         shell: bash
         run: |
           mkdir dist
-          bin=target/release/examples/decrypt
+          bin=target/release/quantcrypt
           [ "$RUNNER_OS" = "Windows" ] && bin="$bin.exe"
           cp "$bin" LICENSE dist/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: quantcrypt-legacy-${{ runner.os }}-${{ runner.arch }}
+          name: quantcrypt-${{ runner.os }}-${{ runner.arch }}
           path: dist/
           if-no-files-found: error
