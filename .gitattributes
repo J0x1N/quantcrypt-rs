@@ -2,3 +2,6 @@
 tests/fixtures/** -text
 *.kptn binary
 *.sig binary
+
+# El texto de la licencia viaja en cada binario: mismo hash en todos los sistemas.
+LICENSE text eol=lf

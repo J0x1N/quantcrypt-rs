@@ -5,7 +5,7 @@ Migración a Rust de [QuantCrypt](https://github.com/aabmets/quantcrypt), la lib
 El objetivo es una biblioteca en Rust, una herramienta de terminal y, después, una aplicación gráfica multiplataforma.
 
 > [!WARNING]
-> Proyecto en desarrollo y sin auditar. No lo uses todavía como única protección de datos importantes.
+> **Versión beta (`0.1.0-beta.1`) sin auditoría criptográfica externa**, que sigue pendiente. No la uses todavía como única protección de datos importantes, y guarda copia de tus claves secretas. Para informar de un problema de seguridad, lee [SECURITY.md](SECURITY.md).
 
 ## Qué hay hecho
 
@@ -15,18 +15,31 @@ El objetivo es una biblioteca en Rust, una herramienta de terminal y, después, 
 | Firmar y verificar con ML-DSA | ✅ |
 | Herramienta de terminal `quantcrypt` | ✅ |
 | Leer y migrar archivos `.kptn` y claves `.qc` de QuantCrypt 1.x | ✅ |
+| Primera beta pública (`0.1.0-beta.1`), con binarios verificables | ✅ |
 | Auditoría externa y versión 1.0 | ⬜ Fase 5 |
 | Aplicación gráfica | ⬜ Fase 6 |
 
 No se escriben archivos `.kptn`, y Falcon y SPHINCS+ (ronda 3) quedan fuera de la primera versión. El roadmap completo está en [docs/07-plan-de-migracion.md](docs/07-plan-de-migracion.md).
 
-## Empezar
+## Instalar
 
-Hace falta [Rust](https://rustup.rs) 1.89 o posterior.
+**Binarios** (Linux x86-64, macOS arm64 y Windows x86-64), desde la [página de releases](https://github.com/J0x1N/quantcrypt-rs/releases). Cada `.tar.gz` lleva el programa, las licencias de terceros, un SBOM y sumas SHA-256. **No están firmados ni notarizados**, así que antes de ejecutarlos comprueba su origen y su contenido:
+
+```bash
+gh attestation verify quantcrypt-Linux-X64.tar.gz --repo J0x1N/quantcrypt-rs   # procedencia
+mkdir quantcrypt && tar -xzf quantcrypt-Linux-X64.tar.gz -C quantcrypt && cd quantcrypt
+sha256sum -c SHA256SUMS                                                         # contenido (macOS: shasum -a 256 -c)
+```
+
+**Desde el código**, con [Rust](https://rustup.rs) 1.89 o posterior:
 
 ```bash
 cargo install --locked --path crates/quantcrypt-cli
+```
 
+## Empezar
+
+```bash
 quantcrypt keygen -o mi.key                          # crea mi.key y mi.key.pub
 quantcrypt encrypt -R mi.key.pub informe.pdf         # → informe.pdf.age
 quantcrypt decrypt -i mi.key informe.pdf.age -o copia.pdf
