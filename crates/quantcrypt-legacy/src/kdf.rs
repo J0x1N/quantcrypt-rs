@@ -119,16 +119,54 @@ impl KdfParams {
     }
 }
 
+/// Argon2id v1.3 con una memoria de trabajo que se borra antes de liberarla.
+///
+/// `Argon2::hash_password_into` reserva la matriz por su cuenta y la libera sin borrarla
+/// (el crate solo borra el hash inicial), y con los parámetros de v1 son 1 GiB derivados del
+/// secreto.
 pub(crate) fn argon2id(
     params: argon2::Params,
     secret: &[u8],
     salt: &[u8],
 ) -> Result<Zeroizing<[u8; KEY_LEN]>, Error> {
-    let mut out = Zeroizing::new([0u8; KEY_LEN]);
-    argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
-        .hash_password_into(secret, salt, out.as_mut())
+    let blocks = params.block_count();
+    let mut memory = Workspace(Vec::new());
+    memory
+        .0
+        .try_reserve_exact(blocks)
         .map_err(|_| Error::InvalidKdfParams)?;
+    memory.0.resize(blocks, argon2::Block::new());
+    argon2id_in(params, secret, salt, &mut memory.0)
+}
+
+/// Como [`argon2id`], sobre una memoria que aporta quien llama. La deja a cero al salir.
+pub(crate) fn argon2id_in(
+    params: argon2::Params,
+    secret: &[u8],
+    salt: &[u8],
+    memory: &mut [argon2::Block],
+) -> Result<Zeroizing<[u8; KEY_LEN]>, Error> {
+    let mut out = Zeroizing::new([0u8; KEY_LEN]);
+    let result = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+        .hash_password_into_with_memory(secret, salt, out.as_mut(), &mut *memory);
+    wipe(memory);
+    result.map_err(|_| Error::InvalidKdfParams)?;
     Ok(out)
+}
+
+/// Memoria de trabajo de Argon2: se pone a cero al soltarla, también si hay un pánico.
+struct Workspace(Vec<argon2::Block>);
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
+    }
+}
+
+fn wipe(memory: &mut [argon2::Block]) {
+    for block in memory {
+        block.zeroize();
+    }
 }
 
 #[cfg(test)]
@@ -212,5 +250,67 @@ pub(crate) mod tests {
             (p.memory_kib, p.iterations, p.parallelism, p.salt_len),
             (1 << 20, 1, 8, 32)
         );
+    }
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+
+    fn params() -> argon2::Params {
+        argon2::Params::new(64, 2, 1, Some(KEY_LEN)).unwrap()
+    }
+
+    fn is_zero(memory: &[argon2::Block]) -> bool {
+        memory
+            .iter()
+            .all(|block| block.as_ref().iter().all(|&word| word == 0))
+    }
+
+    #[test]
+    fn derives_the_same_key_as_the_plain_api() {
+        let mut expected = [0u8; KEY_LEN];
+        argon2::Argon2::new(
+            argon2::Algorithm::Argon2id,
+            argon2::Version::V0x13,
+            params(),
+        )
+        .hash_password_into(b"un secreto", b"sal de dieciseis!", &mut expected)
+        .unwrap();
+        let key = argon2id(params(), b"un secreto", b"sal de dieciseis!").unwrap();
+        assert_eq!(*key, expected);
+    }
+
+    #[test]
+    fn the_working_memory_ends_up_zeroed() {
+        let mut memory = vec![argon2::Block::new(); params().block_count()];
+        argon2::Argon2::new(
+            argon2::Algorithm::Argon2id,
+            argon2::Version::V0x13,
+            params(),
+        )
+        .hash_password_into_with_memory(
+            b"un secreto",
+            b"sal de dieciseis!",
+            &mut [0u8; KEY_LEN],
+            &mut memory[..],
+        )
+        .unwrap();
+        assert!(
+            !is_zero(&memory),
+            "el crate ya no deja la matriz sin borrar"
+        );
+
+        let mut memory = vec![argon2::Block::new(); params().block_count()];
+        argon2id_in(params(), b"un secreto", b"sal de dieciseis!", &mut memory).unwrap();
+        assert!(is_zero(&memory));
+    }
+
+    #[test]
+    fn the_working_memory_is_zeroed_when_the_derivation_fails() {
+        let mut memory = vec![argon2::Block::new(); params().block_count()];
+        memory[3].as_mut()[0] = 7;
+        assert!(argon2id_in(params(), b"x", b"corta", &mut memory).is_err());
+        assert!(is_zero(&memory));
     }
 }

@@ -1,0 +1,7 @@
+# Compilador fijo para compilar, probar y publicar. Subirlo es un cambio explícito y revisable.
+# Con este archivo, `cargo` usa esta versión en local y en CI; los trabajos que necesitan otra
+# (MSRV, fuzzing) la piden con `cargo +<versión>`.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

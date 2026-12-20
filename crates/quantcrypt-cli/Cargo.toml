@@ -11,6 +11,21 @@ publish.workspace = true
 [[bin]]
 name = "quantcrypt"
 path = "src/main.rs"
+# La documentación de la API es la de la biblioteca, que se llama igual.
+doc = false
+
+[dependencies]
+clap.workspace = true
+ctrlc.workspace = true
+quantcrypt = { path = "../quantcrypt" }
+rpassword.workspace = true
+same-file.workspace = true
+serde_json.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

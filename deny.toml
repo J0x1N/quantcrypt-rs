@@ -1,4 +1,5 @@
-# Política de dependencias. Se comprueba en CI con `cargo deny check`.
+# Política de dependencias. Se comprueba en CI con `cargo deny check`, para el espacio de
+# trabajo y también para `fuzz/` (que tiene su propio Cargo.lock).
 
 [graph]
 all-features = true
@@ -6,6 +7,15 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+# También las dependencias indirectas: casi todo el árbol lo son.
+unmaintained = "all"
+ignore = [
+    # `basic-toml` (archivado, sin sucesor con el mismo nombre) solo lo usan las macros de
+    # procedimiento de internacionalización de `age` (`i18n-config`), que leen en tiempo de
+    # compilación el `i18n.toml` del propio `age`. No procesa datos del usuario ni va en el
+    # binario. Se acepta hasta que `age` cambie de dependencia; revisar al subir `age`.
+    { id = "RUSTSEC-2026-0374", reason = "solo en macros de compilación de age (i18n); sin datos externos" },
+]
 
 [licenses]
 version = 2
@@ -19,6 +29,12 @@ allow = [
     "Unicode-3.0",
     "Zlib",
 ]
+
+# Solo para `fuzz/`, que no se distribuye: libFuzzer lleva una parte con licencia NCSA
+# (permisiva, equivalente a MIT/BSD). No se admite para el resto del grafo.
+[[licenses.exceptions]]
+name = "libfuzzer-sys"
+allow = ["NCSA"]
 
 [licenses.private]
 ignore = true

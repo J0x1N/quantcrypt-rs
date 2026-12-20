@@ -12,12 +12,29 @@ publish.workspace = true
 default = ["legacy"]
 # Lectura de archivos y claves creados con QuantCrypt 1.x (Python).
 legacy = ["dep:quantcrypt-legacy"]
+# Expone lo necesario para comparar la capa STREAM con `age` desde los objetivos de
+# fuzzing. No forma parte de la API y no debe activarse en uso normal.
+fuzzing = []
 
 [dependencies]
+age.workspace = true
+age-core.workspace = true
+argon2.workspace = true
+base64ct.workspace = true
+chacha20poly1305.workspace = true
+getrandom.workspace = true
+hkdf.workspace = true
+ml-dsa.workspace = true
 quantcrypt-legacy = { path = "../quantcrypt-legacy", optional = true }
+same-file.workspace = true
+sha2.workspace = true
+sha3.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
-age.workspace = true
+proptest.workspace = true
 
 [lints]
 workspace = true

@@ -121,19 +121,32 @@ Implementado en [`crates/quantcrypt-legacy`](../crates/quantcrypt-legacy/) (fase
 | La misma, con un archivo por cada tramo de bloque automático de 2 a 10 MiB (100–900 MiB) | 9/9 idénticos |
 | Tests de integridad, atomicidad, cancelación y manejo de claves | Corren en `cargo test` |
 | Fuzzing (`fuzz/`): contenedor con clave simétrica, contenedor con clave ML-KEM y parser de claves `.qc`, 3 min cada uno | ~11,4 millones de entradas, ningún fallo |
+| Capa STREAM propia frente al crate `age`: cifrado byte a byte idéntico, mismo veredicto sobre payloads alterados y sobre payloads bien autenticados pero mal estructurados (bloques finales vacíos, marcas de último bloque que faltan o sobran, contadores que saltan). Tests con generador determinista y tres objetivos de fuzzing (`stream_seal`, `stream_open`, `stream_structure`), algo más de 1 h cada uno en paralelo | ~571.000 ejecuciones, ninguna discrepancia |
 
-### Cómo descifrar un archivo antiguo
+### Cómo recuperar o migrar un archivo antiguo
 
-Hasta que exista la CLI (fase 4), con el ejemplo del crate:
+Con la herramienta `quantcrypt` ([instalación y guía completa](08-uso.md)):
 
 ```bash
-# Archivo hecho con qclib o con KryptonKEM
+# 1. Una clave nueva, si no tienes
+quantcrypt keygen -o mi.key
+
+# 2a. Archivo hecho con qclib o con KryptonKEM
+quantcrypt migrate --old-key mi-clave-secreta.qc -R mi.key.pub informe.kptn
+
+# 2b. Archivo hecho con KryptonFile y una clave de 64 bytes
+quantcrypt migrate --old-symmetric-key clave.bin -R mi.key.pub informe.kptn
+```
+
+El resultado es `informe.age`. El `.kptn` no se modifica ni se borra, y el contenido en claro no llega a escribirse en el disco.
+
+Los 34 archivos del corpus, migrados y vueltos a descifrar, son idénticos byte a byte a los originales (corre en `cargo test`).
+
+Para descifrar un `.kptn` sin migrarlo sigue estando el ejemplo del crate:
+
+```bash
 cargo run --release -p quantcrypt-legacy --example decrypt -- \
     informe.kptn informe.pdf --secret-key mi-clave-secreta.qc
-
-# Archivo hecho con KryptonFile y una clave de 64 bytes
-cargo run --release -p quantcrypt-legacy --example decrypt -- \
-    informe.kptn informe.pdf --symmetric-key clave.bin
 ```
 
 ## 5. Casos que necesitan información externa
