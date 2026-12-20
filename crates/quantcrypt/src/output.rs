@@ -96,6 +96,12 @@ impl AtomicFile {
         })
     }
 
+    /// Deja el temporal accesible solo para el usuario actual. Debe llamarse antes de escribir
+    /// nada: el renombrado final conserva los permisos.
+    pub(crate) fn restrict_to_owner(&self) -> crate::FileProtection {
+        crate::private_file::restrict_to_owner(self.temporary.path())
+    }
+
     pub(crate) fn file(&mut self) -> &mut File {
         self.temporary.as_file_mut()
     }

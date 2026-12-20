@@ -1,6 +1,10 @@
 # Compila binarios para los tres sistemas y los deja como artefactos de la ejecución.
 # No publica nada: ni releases de GitHub ni paquetes en crates.io.
 #
+# Cada artefacto lleva el binario, LICENSE, las licencias de terceros, un SBOM (CycloneDX),
+# SHA256SUMS y una atestación de procedencia de GitHub (ligada a este commit y a este flujo).
+# Para comprobar un binario descargado:  gh attestation verify <archivo> --repo <propietario>/<repo>
+#
 # El binario es `quantcrypt`, la herramienta de terminal.
 # Se lanza a mano o con un tag `rs-v*` (el prefijo evita chocar con los tags del original).
 name: Build
@@ -15,6 +19,11 @@ permissions:
 
 jobs:
   build:
+    # La atestación necesita firmar con el token OIDC del flujo y guardarla en el repositorio.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -25,9 +34,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal --no-self-update
-      - run: cargo +stable test --workspace --release --locked
-      - run: cargo +stable build --release --locked -p quantcrypt-cli
+      - run: rustup toolchain install --no-self-update
+      - run: cargo test --workspace --release --locked
+      - run: cargo build --release --locked -p quantcrypt-cli
       - name: Reunir archivos
         shell: bash
         run: |
@@ -35,6 +44,12 @@ jobs:
           bin=target/release/quantcrypt
           [ "$RUNNER_OS" = "Windows" ] && bin="$bin.exe"
           cp "$bin" LICENSE dist/
+          py=python3; command -v python3 >/dev/null || py=python
+          # Licencias de terceros, SBOM y SHA256SUMS de todo lo anterior.
+          "$py" scripts/release_assets.py dist
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: quantcrypt-${{ runner.os }}-${{ runner.arch }}

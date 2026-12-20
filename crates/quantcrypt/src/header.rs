@@ -176,3 +176,64 @@ pub(crate) fn read(
         .ok_or(Error::DecryptionFailed)?;
     Ok(stream::payload_key(&*file_key, &nonce))
 }
+
+/// El contrato con `age` en el que se apoya [`write`]: `wrap_output` escribe la cabecera
+/// completa seguida de los 16 bytes del nonce, y nada más. Si una versión nueva de `age`
+/// cambia eso, estos tests fallan con un mensaje que lo dice, en lugar de producir archivos
+/// que nadie pueda abrir o, peor, un nonce equivocado.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn written(recipients: &[Recipient]) -> (Vec<u8>, PayloadKey) {
+        let mut out = Vec::new();
+        let key =
+            write(recipients, &mut out).expect("age ya no escribe la cabecera como esperamos");
+        (out, key)
+    }
+
+    #[test]
+    fn age_writes_the_header_and_exactly_sixteen_bytes_of_nonce() {
+        for count in [1usize, 2, 5] {
+            let identities: Vec<Identity> = (0..count).map(|_| Identity::generate()).collect();
+            let recipients: Vec<Recipient> = identities.iter().map(Identity::recipient).collect();
+            let (bytes, key) = written(&recipients);
+
+            let mut input = &bytes[..];
+            let header = read_raw(&mut input).expect("la cabecera no termina en `--- <mac>`");
+            assert!(header.starts_with(MAGIC));
+            assert_eq!(
+                input.len(),
+                16,
+                "tras la cabecera deben quedar exactamente 16 bytes (el nonce), no {}: \
+                 `age` ha cambiado lo que escribe `wrap_output`",
+                input.len()
+            );
+
+            // Cualquiera de los destinatarios llega a la misma clave del payload.
+            for identity in &identities {
+                let opened = read(std::slice::from_ref(identity), &mut &bytes[..]).unwrap();
+                assert_eq!(*opened, *key);
+            }
+        }
+    }
+
+    /// Descifra la cabecera con `age` directamente para obtener la file key.
+    fn capture_from(identity: &Identity, bytes: &[u8]) -> [u8; 16] {
+        let decryptor = age::Decryptor::new_buffered(bytes).unwrap();
+        let spy = Spy::new(identity.as_age());
+        decryptor
+            .decrypt(iter::once(&spy as &dyn age::Identity))
+            .unwrap();
+        *spy.into_file_key().expect("age no entregó la file key")
+    }
+
+    #[test]
+    fn the_payload_key_matches_the_one_age_would_derive_from_the_same_file() {
+        let identity = Identity::generate();
+        let (bytes, key) = written(&[identity.recipient()]);
+        let file_key = capture_from(&identity, &bytes);
+        let nonce: [u8; 16] = bytes[bytes.len() - 16..].try_into().unwrap();
+        assert_eq!(*stream::payload_key(&file_key, &nonce), *key);
+    }
+}

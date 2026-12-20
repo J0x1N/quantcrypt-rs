@@ -32,6 +32,7 @@ mod kdf;
 mod keyfile;
 mod keys;
 mod output;
+mod private_file;
 pub mod sign;
 mod stream;
 
@@ -51,6 +52,7 @@ pub use keyfile::{
 };
 pub use keys::{ENCRYPTION_ALGORITHM, Identity, Recipient};
 pub use output::{Overwrite, remove_unfinished_outputs};
+pub use private_file::FileProtection;
 
 /// Lectura de archivos `.kptn` y claves `.qc` creados con QuantCrypt 1.x.
 #[cfg(feature = "legacy")]

@@ -117,6 +117,9 @@ La cabecera y los destinatarios los gestiona el crate `age`. La capa STREAM (los
 
 ### Fase 5 · Endurecimiento y release 1.0 — M
 - ✅ Hecho antes de la revisión externa: comparación sistemática de la capa STREAM con `age` (tests y tres objetivos de fuzzing, más de 1 h cada uno), limpieza de temporales ante señales, borrado de la memoria de trabajo de Argon2, límites de entrada (passphrase, hilos, coste de Argon2 de las claves), cancelación de la lectura de la entrada estándar, nombres de archivo escapados en los mensajes y avisos específicos de Windows. Comprobado en local con MSRV 1.89 y con `cargo check`/`clippy` para `x86_64-pc-windows-msvc`. Los cambios posteriores al commit 61c997d aún no se han probado en la CI ni se han ejecutado en Windows.
+- ✅ Cadena de suministro y release: compilador fijado en `rust-toolchain.toml` (CI y release usan esa versión; MSRV y fuzzing piden la suya), `cargo deny` también sobre `fuzz/`, `age` en versión exacta con un test del contrato con su cabecera, `overflow-checks` en release, y por cada binario: licencias de terceros, SBOM CycloneDX, `SHA256SUMS` y atestación de procedencia. Un guardián de CI falla si el repositorio rastrea material local o claves secretas fuera de `tests/fixtures/`.
+- ✅ Permisos: ACL de un solo usuario para las claves secretas en Windows, y aviso en Unix cuando un archivo de passphrase lo puede leer otro usuario. `decrypt --check` verifica sin escribir plaintext.
+- ✅ Concurrencia: la biblioteca (28 tests de la capa STREAM y 22 de integración) y la CLI (73 tests) se han ejecutado con ThreadSanitizer en macOS arm64, sin avisos. La CI incluye una comprobación de memoria con 1 GiB en Linux y macOS (`tests/budget.py`).
 - Campañas largas de fuzzing; revisión de canales laterales en lo que sea código propio.
 - Modelo de amenazas y especificación públicos; `SECURITY.md`.
 - Benchmarks comparativos publicados con el mismo arnés.

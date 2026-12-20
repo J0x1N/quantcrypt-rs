@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use quantcrypt::legacy;
 use quantcrypt::sign::{self, Signature, SignatureAlgorithm, SigningKey, VerifyingKey};
 use quantcrypt::{
-    Decryptor, Encryptor, Error, Identity, Inspection, KeyFile, Overwrite, ProtectionParams,
-    Recipient, SecretKey,
+    Decryptor, Encryptor, Error, FileProtection, Identity, Inspection, KeyFile, Overwrite,
+    ProtectionParams, Recipient, SecretKey,
 };
 use serde_json::json;
 use zeroize::Zeroizing;
@@ -157,14 +157,16 @@ fn public_path(secret: &Path) -> PathBuf {
     name.into()
 }
 
-/// Aviso sobre los permisos de una clave secreta guardada sin cifrar. En Unix se crea con
-/// modo 0600; en Windows no se puede fijar sin `unsafe` ni dependencias, y el archivo hereda
-/// los permisos de su carpeta.
-fn permissions_note(windows: bool) -> Option<&'static str> {
-    windows.then_some(
-        "Aviso: en Windows este programa no restringe los permisos del archivo: hereda los \
-         de la carpeta. Guárdalo en una carpeta que solo pueda leer tu usuario.",
-    )
+/// Aviso sobre los permisos de una clave secreta guardada sin cifrar, solo cuando no se han
+/// podido restringir al usuario actual (en Windows, si `icacls` no está o falla).
+fn permissions_note(protection: FileProtection) -> Option<&'static str> {
+    match protection {
+        FileProtection::OwnerOnly => None,
+        FileProtection::Inherited => Some(
+            "Aviso: no se han podido restringir los permisos del archivo; hereda los de su \
+             carpeta. Guárdalo en una carpeta que solo pueda leer tu usuario.",
+        ),
+    }
 }
 
 fn keygen(args: Keygen, out: &Output) -> Result<()> {
@@ -200,7 +202,7 @@ fn keygen(args: Keygen, out: &Output) -> Result<()> {
         passphrase.as_deref().map(String::as_str),
         ProtectionParams::default(),
     )?;
-    quantcrypt::write_secret_file(&args.output, &text, Overwrite::Deny)
+    let protection = quantcrypt::write_secret_file(&args.output, &text, Overwrite::Deny)
         .map_err(|e| Failure::from(e).at(&args.output))?;
     quantcrypt::write_public_file(&public, &key.public_file_text(), Overwrite::Deny).map_err(
         |e| {
@@ -220,7 +222,7 @@ fn keygen(args: Keygen, out: &Output) -> Result<()> {
             );
             if passphrase.is_none() {
                 text.push_str("\nAviso: la clave secreta está guardada sin cifrar.");
-                if let Some(note) = permissions_note(cfg!(windows)) {
+                if let Some(note) = permissions_note(protection) {
                     text.push('\n');
                     text.push_str(note);
                 }
@@ -292,12 +294,12 @@ fn key(command: KeyCommand, out: &Output) -> Result<()> {
                 new.as_deref().map(String::as_str),
                 ProtectionParams::default(),
             )?;
-            quantcrypt::write_secret_file(&path, &text, Overwrite::Allow)
+            let protection = quantcrypt::write_secret_file(&path, &text, Overwrite::Allow)
                 .map_err(|e| Failure::from(e).at(&path))?;
             out.done(
                 || match new {
                     Some(_) => "Passphrase actualizada.".into(),
-                    None => match permissions_note(cfg!(windows)) {
+                    None => match permissions_note(protection) {
                         Some(note) => format!("La clave ha quedado guardada sin cifrar.\n{note}"),
                         None => "La clave ha quedado guardada sin cifrar.".into(),
                     },
@@ -328,7 +330,7 @@ fn key(command: KeyCommand, out: &Output) -> Result<()> {
             text.push('\n');
             text.push_str(&secret);
             text.push('\n');
-            quantcrypt::write_secret_file(&output, &text, Overwrite::Deny)
+            let protection = quantcrypt::write_secret_file(&output, &text, Overwrite::Deny)
                 .map_err(|e| Failure::from(e).at(&output))?;
             out.done(
                 || {
@@ -336,7 +338,7 @@ fn key(command: KeyCommand, out: &Output) -> Result<()> {
                         "Clave exportada SIN CIFRAR a {}\nBórrala cuando ya no la necesites.",
                         ui::shown(&output)
                     );
-                    if let Some(note) = permissions_note(cfg!(windows)) {
+                    if let Some(note) = permissions_note(protection) {
                         text.push('\n');
                         text.push_str(note);
                     }
@@ -455,8 +457,88 @@ fn identities(path: &Path, passphrase_file: Option<&Path>) -> Result<Vec<Identit
     }
 }
 
+/// Convierte un error de descifrado en un mensaje con la pista adecuada a lo que se abrió.
+fn explain_decryption_error(input: &Place, error: Error) -> Failure {
+    let not_age = matches!(error, Error::NotAgeFile);
+    let failure = Failure::from(error);
+    match input {
+        Place::File(path) if not_age => match quantcrypt::inspect(path) {
+            Ok(Inspection::LegacyEncrypted) => failure.at(path).hint(
+                "Parece un archivo de QuantCrypt 1.x. Conviértelo primero con: quantcrypt migrate",
+            ),
+            Ok(Inspection::ArmoredAge) => failure
+                .at(path)
+                .hint("Es un archivo age con armadura ASCII, que esta versión no lee."),
+            _ => failure.at(path),
+        },
+        Place::File(path) => failure.at(path),
+        Place::Standard => failure,
+    }
+}
+
+/// `decrypt --check`: descifra y autentica todo el archivo, pero descarta el resultado. No crea
+/// ningún archivo, así que no deja plaintext en el disco.
+fn check_decryption(
+    input: &Place,
+    identity_files: &[PathBuf],
+    passphrase_file: Option<&Path>,
+    threads: Option<std::num::NonZeroUsize>,
+    out: &Output,
+) -> Result<()> {
+    let source = reader(input)?;
+    let mut keys = Vec::new();
+    for path in identity_files {
+        keys.extend(identities(path, passphrase_file)?);
+    }
+    let mut decryptor = Decryptor::new(keys);
+    if let Some(threads) = threads {
+        decryptor = decryptor.threads(threads);
+    }
+    let cancelled = ui::cancel_on_ctrl_c();
+    let bytes = match input {
+        Place::File(path) => {
+            drop(source);
+            decryptor.decrypt(
+                fs::File::open(path).map_err(|e| Failure::from(Error::Io(e)).at(path))?,
+                io::sink(),
+            )
+        }
+        Place::Standard => {
+            drop(source);
+            decryptor.decrypt(ui::Stdin::new(cancelled.clone()), io::sink())
+        }
+    }
+    .map_err(|e| {
+        if cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+            Failure::from(Error::Cancelled)
+        } else {
+            explain_decryption_error(input, e)
+        }
+    })?;
+    out.done(
+        || match input {
+            Place::File(path) => format!(
+                "Correcto: {} se puede descifrar ({bytes} bytes)",
+                ui::shown(path)
+            ),
+            Place::Standard => format!("Correcto: se puede descifrar ({bytes} bytes)"),
+        },
+        || json!({ "verified": true, "bytes": bytes }),
+    );
+    Ok(())
+}
+
 fn decrypt(args: Decrypt, out: &Output) -> Result<()> {
     let input = Place::input(args.input);
+    if args.check {
+        return check_decryption(
+            &input,
+            &args.identities,
+            args.passphrase_file.as_deref(),
+            args.threads,
+            out,
+        );
+    }
     let output = match (args.output, &input) {
         (Some(path), _) => Place::output(path),
         (None, Place::Standard) => Place::Standard,
@@ -490,23 +572,7 @@ fn decrypt(args: Decrypt, out: &Output) -> Result<()> {
         decryptor = decryptor.threads(threads);
     }
 
-    let explain = |error: Error| {
-        let not_age = matches!(error, Error::NotAgeFile);
-        let failure = Failure::from(error);
-        match &input {
-            Place::File(path) if not_age => match quantcrypt::inspect(path) {
-                Ok(Inspection::LegacyEncrypted) => failure.at(path).hint(
-                    "Parece un archivo de QuantCrypt 1.x. Conviértelo primero con: quantcrypt migrate",
-                ),
-                Ok(Inspection::ArmoredAge) => failure.at(path).hint(
-                    "Es un archivo age con armadura ASCII, que esta versión no lee.",
-                ),
-                _ => failure.at(path),
-            },
-            Place::File(path) => failure.at(path),
-            Place::Standard => failure,
-        }
-    };
+    let explain = |error: Error| explain_decryption_error(&input, error);
 
     match output {
         Place::Standard => {
@@ -824,8 +890,10 @@ fn migrate(args: Migrate, out: &Output) -> Result<()> {
                 text.push_str(&format!("\n  nombre del archivo original: {name}"));
             }
             text.push_str(&format!(
-                "\n{} no se ha borrado. Comprueba que puedes descifrar el nuevo antes de borrarlo.",
-                ui::shown(&args.input)
+                "\n{} no se ha borrado. Antes de borrarlo, comprueba el nuevo con: \
+                 quantcrypt decrypt --check -i <tu clave secreta> {}",
+                ui::shown(&args.input),
+                ui::shown(&output)
             ));
             text
         },
@@ -917,11 +985,12 @@ fn inspect(args: Inspect, out: &Output) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::permissions_note;
+    use quantcrypt::FileProtection;
 
     #[test]
-    fn only_windows_gets_the_permissions_note() {
-        assert!(permissions_note(false).is_none());
-        let note = permissions_note(true).unwrap();
-        assert!(note.contains("Windows") && note.contains("permisos"));
+    fn the_permissions_note_appears_only_when_the_file_could_not_be_restricted() {
+        assert!(permissions_note(FileProtection::OwnerOnly).is_none());
+        let note = permissions_note(FileProtection::Inherited).unwrap();
+        assert!(note.contains("permisos") && note.contains("carpeta"));
     }
 }

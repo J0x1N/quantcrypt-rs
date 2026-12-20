@@ -23,9 +23,57 @@ pub fn print_json(value: &serde_json::Value) {
 /// un archivo enorme, o un dispositivo sin fin, consuma memoria.
 const MAX_PASSPHRASE_FILE: u64 = 4096;
 
+/// `--quiet`: sin avisos. Lo fija `main` una vez, antes de hacer nada.
+static QUIET: AtomicBool = AtomicBool::new(false);
+
+pub fn set_quiet(quiet: bool) {
+    QUIET.store(quiet, Ordering::Relaxed);
+}
+
+/// Texto del aviso si un archivo con una passphrase puede leerlo alguien más que su dueño.
+/// `mode` son los bits de permisos de Unix; solo cuenta lo que se da a grupo y a otros.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn exposure_warning(mode: u32, path: &Path) -> Option<String> {
+    (mode & 0o077 != 0).then(|| {
+        format!(
+            "Aviso: {} puede leerlo alguien más que tú (permisos {:03o}). \
+             Restríngelo con: chmod 600 {}",
+            shown(path),
+            mode & 0o777,
+            shown(path)
+        )
+    })
+}
+
+/// Avisa, en Unix, si el archivo de la passphrase está abierto a otros usuarios. Una
+/// passphrase que cualquiera puede leer protege menos de lo que parece. No impide seguir: el
+/// archivo ya está leído y la decisión es de quien lo usa. En otros sistemas no se comprueba.
+fn warn_if_exposed(file: &fs::File, path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if QUIET.load(Ordering::Relaxed) {
+            return;
+        }
+        // Una tubería o un dispositivo (`<(…)`, /dev/stdin) no es un archivo en disco.
+        let Ok(metadata) = file.metadata() else {
+            return;
+        };
+        if !metadata.is_file() {
+            return;
+        }
+        if let Some(text) = exposure_warning(metadata.permissions().mode(), path) {
+            eprintln!("{}", plain(&text));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (file, path);
+}
+
 fn passphrase_from_file(path: &Path) -> Result<Zeroizing<String>> {
     let fail = |message: String| Failure::new(Kind::Error, message).at(path);
     let file = fs::File::open(path).map_err(|e| fail(e.to_string()))?;
+    warn_if_exposed(&file, path);
     // Capacidad exacta: sin reasignaciones que dejen copias sin borrar.
     let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_PASSPHRASE_FILE as usize + 1));
     file.take(MAX_PASSPHRASE_FILE + 1)
@@ -306,6 +354,22 @@ impl Drop for Meter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_modes_open_to_group_or_others_get_a_warning() {
+        let path = Path::new("pass.txt");
+        for mode in [0o600, 0o400, 0o100600, 0o700] {
+            assert!(exposure_warning(mode, path).is_none(), "{mode:o}");
+        }
+        for mode in [0o644, 0o640, 0o604, 0o660, 0o666, 0o100644] {
+            let text = exposure_warning(mode, path).unwrap();
+            assert!(
+                text.contains("chmod 600") && text.contains("pass.txt"),
+                "{text}"
+            );
+            assert!(text.contains(&format!("{:03o}", mode & 0o777)), "{text}");
+        }
+    }
 
     #[test]
     fn terminal_control_sequences_are_escaped() {

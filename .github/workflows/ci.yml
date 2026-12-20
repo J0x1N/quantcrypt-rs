@@ -23,12 +23,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
-      - run: cargo +stable fmt --all --check
-      - run: cargo +stable clippy --workspace --all-targets --all-features --locked -- -D warnings
-      - run: cargo +stable doc --workspace --no-deps --locked
+      # Sin argumentos, rustup instala lo que fija rust-toolchain.toml.
+      - run: rustup toolchain install --no-self-update
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo doc --workspace --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
+      - name: Nada que no deba publicarse
+        run: python3 scripts/check_tracked_files.py
 
   test:
     strategy:
@@ -41,8 +44,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal --no-self-update
-      - run: cargo +stable test --workspace --locked
+      - run: rustup toolchain install --no-self-update
+      - run: cargo test --workspace --locked
+
+  # Objetivo de memoria con 1 GiB, medido en cada plataforma donde se puede (ru_maxrss).
+  budget:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update
+      - run: cargo build --release --locked -p quantcrypt-cli
+      # El tiempo depende del equipo compartido de CI y no se exige; la memoria sí: menos de 50 MiB.
+      - run: python3 tests/budget.py
 
   msrv:
     runs-on: ubuntu-latest
@@ -63,6 +83,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+      # `fuzz/` tiene su propio Cargo.lock: también se vigila.
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: fuzz/Cargo.toml
 
   fuzz:
     runs-on: ubuntu-latest

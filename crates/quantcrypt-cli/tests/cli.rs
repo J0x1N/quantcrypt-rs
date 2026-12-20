@@ -875,6 +875,106 @@ fn an_oversized_or_binary_passphrase_file_is_refused() {
 }
 
 #[test]
+fn decrypt_check_verifies_without_writing_anything() {
+    let s = Sandbox::with_key();
+    let data = sample(300_000);
+    s.write("doc", &data);
+    s.ok(&["encrypt", "-R", "ana.key.pub", "doc"]);
+    let before = s.files();
+
+    let output = s.ok(&["decrypt", "--check", "-i", "ana.key", "doc.age"]);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Correcto"));
+    assert_eq!(s.files(), before, "no debe crear nada, ni temporales");
+    let json = s.json(0, &["decrypt", "--check", "-i", "ana.key", "doc.age"]);
+    assert_eq!(json["verified"], true);
+    assert_eq!(json["bytes"], 300_000);
+
+    // También desde la entrada estándar, y con un nombre que no acaba en .age.
+    let sealed = fs::read(s.path("doc.age")).unwrap();
+    let output = s.pipe(&["decrypt", "--check", "-i", "ana.key"], &sealed);
+    assert_code(&output, 0);
+    s.write("raro.bin", &sealed);
+    s.ok(&["decrypt", "--check", "-i", "ana.key", "raro.bin"]);
+
+    // Un byte cambiado en cualquier parte del payload se detecta, igual que al descifrar.
+    let mut damaged = sealed.clone();
+    let at = damaged.len() - 40_000;
+    damaged[at] ^= 1;
+    s.write("danado.age", &damaged);
+    s.fails(3, &["decrypt", "--check", "-i", "ana.key", "danado.age"]);
+    // Y una clave que no es la del archivo.
+    s.ok(&["keygen", "-o", "otra.key", "--no-passphrase"]);
+    s.fails(3, &["decrypt", "--check", "-i", "otra.key", "doc.age"]);
+    assert!(!s.exists("doc") || fs::read(s.path("doc")).unwrap() == data);
+    assert!(!s.exists("danado"));
+
+    // No se combina con una salida.
+    s.fails(
+        2,
+        &["decrypt", "--check", "-o", "x", "-i", "ana.key", "doc.age"],
+    );
+    s.fails(2, &["decrypt", "--check", "-f", "-i", "ana.key", "doc.age"]);
+    assert!(!s.exists("x"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_passphrase_file_open_to_other_users_gets_a_warning() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Sandbox::new();
+    s.write("pass.txt", "correcta caballo batería\n");
+    let chmod = |mode| {
+        fs::set_permissions(s.path("pass.txt"), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let args = |n: &'static str| ["keygen", "-o", n, "--passphrase-file", "pass.txt"];
+
+    chmod(0o644);
+    let output = s.run(&args("a.key"));
+    assert_code(&output, 0);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("pass.txt") && stderr.contains("644"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("chmod 600"), "{stderr}");
+    // El aviso no se mezcla con los datos de la salida estándar.
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("chmod"));
+
+    // También al abrir una clave que ya existe.
+    let output = s.run(&["key", "show", "a.key", "--passphrase-file", "pass.txt"]);
+    assert_code(&output, 0);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("chmod 600"));
+
+    // Con el modo correcto, o con --quiet, no hay aviso. El resto de la salida no cambia.
+    chmod(0o600);
+    let output = s.run(&args("b.key"));
+    assert_code(&output, 0);
+    assert!(
+        !String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("Restríngelo")
+    );
+    chmod(0o666);
+    let mut quiet = vec!["--quiet"];
+    quiet.extend(args("c.key"));
+    let output = s.run(&quiet);
+    assert_code(&output, 0);
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // Con --json, el aviso va a stderr y stdout sigue siendo JSON válido.
+    let mut json = vec!["--json"];
+    json.extend(args("d.key"));
+    let output = s.run(&json);
+    assert_code(&output, 0);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("chmod 600"));
+    serde_json::from_slice::<Value>(&output.stdout).unwrap();
+}
+
+#[test]
 fn the_thread_count_is_bounded() {
     let s = Sandbox::with_key();
     s.write("doc", sample(100_000));

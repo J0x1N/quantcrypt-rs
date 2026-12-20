@@ -184,12 +184,16 @@ pub struct Decrypt {
     pub passphrase_file: Option<PathBuf>,
 
     /// Archivo de salida, o `-` para la salida estándar [por defecto: <entrada> sin .age]
-    #[arg(short, long, value_name = "RUTA")]
+    #[arg(short, long, value_name = "RUTA", conflicts_with = "check")]
     pub output: Option<PathBuf>,
 
     /// Reemplaza el archivo de salida si ya existe
-    #[arg(short, long)]
+    #[arg(short, long, conflicts_with = "check")]
     pub force: bool,
+
+    /// Solo comprueba que el archivo se puede descifrar y que está íntegro. No escribe nada
+    #[arg(long)]
+    pub check: bool,
 
     /// Número de hilos, de 1 a 32 [por defecto: núcleos disponibles, hasta 4]. Cada hilo
     /// añade en torno a 1,5 MiB de memoria

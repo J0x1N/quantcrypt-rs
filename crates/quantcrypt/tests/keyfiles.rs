@@ -237,6 +237,87 @@ fn file_permissions() {
     assert_eq!(mode(&secret), 0o600);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_secret_file_reports_that_it_is_owner_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let protection = write_secret_file(&dir.path().join("k"), "x", Overwrite::Deny).unwrap();
+    assert_eq!(protection, quantcrypt::FileProtection::OwnerOnly);
+}
+
+/// Pide a `icacls` la ACL de un archivo, tal como la verá el sistema.
+#[cfg(windows)]
+fn acl_of(path: &std::path::Path) -> String {
+    let root = std::env::var("SystemRoot").unwrap();
+    let out = std::process::Command::new(format!("{root}\\System32\\icacls.exe"))
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Ninguna entrada que no sea el usuario actual, y ninguna heredada.
+#[cfg(windows)]
+fn assert_owner_only(path: &std::path::Path) {
+    let acl = acl_of(path);
+    let entries: Vec<&str> = acl
+        .lines()
+        .map(|l| {
+            l.trim()
+                .trim_start_matches(&path.display().to_string())
+                .trim()
+        })
+        .filter(|l| l.contains(":("))
+        .collect();
+    assert_eq!(entries.len(), 1, "{acl}");
+    let entry = entries[0];
+    assert!(entry.ends_with(":(F)"), "{acl}");
+    for forbidden in [
+        "Everyone",
+        "Todos",
+        "BUILTIN\\Users",
+        "Authenticated Users",
+        "NT AUTHORITY\\SYSTEM",
+        "BUILTIN\\Administrators",
+        "(I)",
+    ] {
+        assert!(!acl.contains(forbidden), "{forbidden}: {acl}");
+    }
+    let user = std::env::var("USERNAME").unwrap();
+    assert!(entry.contains(&user), "{user}: {acl}");
+}
+
+#[cfg(windows)]
+#[test]
+fn on_windows_secret_files_are_restricted_to_the_current_user() {
+    use quantcrypt::{FileProtection, write_public_file};
+    let dir = tempfile::tempdir().unwrap();
+    let (secret, public) = (dir.path().join("k.key"), dir.path().join("k.key.pub"));
+    let protection = write_secret_file(&secret, "secreto", Overwrite::Deny).unwrap();
+    assert_eq!(protection, FileProtection::OwnerOnly);
+    write_public_file(&public, "publico", Overwrite::Deny).unwrap();
+
+    assert_owner_only(&secret);
+    // El archivo público sigue heredando: lo puede leer cualquiera con acceso a la carpeta.
+    assert!(acl_of(&public).contains("(I)"));
+    // Y el dueño lo sigue leyendo.
+    assert_eq!(fs::read_to_string(&secret).unwrap(), "secreto");
+
+    // Sustituir uno que se había abierto a todos no hereda esa ACL.
+    let root = std::env::var("SystemRoot").unwrap();
+    let status = std::process::Command::new(format!("{root}\\System32\\icacls.exe"))
+        .arg(&secret)
+        .args(["/grant", "*S-1-1-0:(R)"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(acl_of(&secret).contains("Everyone"));
+    write_secret_file(&secret, "otro", Overwrite::Allow).unwrap();
+    assert_owner_only(&secret);
+    assert_eq!(fs::read_to_string(&secret).unwrap(), "otro");
+}
+
 #[test]
 fn an_existing_key_file_is_not_replaced_by_default() {
     let dir = tempfile::tempdir().unwrap();

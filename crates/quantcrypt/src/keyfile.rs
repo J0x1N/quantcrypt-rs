@@ -26,7 +26,7 @@ use zeroize::Zeroizing;
 
 use crate::output::AtomicFile;
 use crate::sign::{SignatureAlgorithm, SigningKey};
-use crate::{ENCRYPTION_ALGORITHM, Error, Identity, Overwrite, Recipient};
+use crate::{ENCRYPTION_ALGORITHM, Error, FileProtection, Identity, Overwrite, Recipient};
 
 const MAGIC: &str = "quantcrypt-secret-key/v1";
 const MAX_LEN: u64 = 64 * 1024;
@@ -400,12 +400,22 @@ pub fn read_secret_text(path: &Path) -> Result<Zeroizing<String>, Error> {
     Ok(text)
 }
 
-/// Escribe `text` en `path` de forma atómica. En Unix, legible solo por su dueño.
-pub fn write_secret_file(path: &Path, text: &str, overwrite: Overwrite) -> Result<(), Error> {
-    // Los temporales se crean con permisos 0600 y el renombrado los conserva.
+/// Escribe `text` en `path` de forma atómica, legible solo por el usuario actual.
+///
+/// En Unix el archivo se crea con modo 0600. En Windows se sustituye su ACL por una con un
+/// único usuario (el actual) antes de escribir nada. Si no se pudo restringir, se guarda igual
+/// y se devuelve [`FileProtection::Inherited`]: quien llama debe avisar.
+pub fn write_secret_file(
+    path: &Path,
+    text: &str,
+    overwrite: Overwrite,
+) -> Result<FileProtection, Error> {
     let mut file = AtomicFile::create(path, &[], overwrite)?;
+    // Antes de escribir: el contenido nunca está en un archivo con permisos más amplios.
+    let protection = file.restrict_to_owner();
     file.file().write_all(text.as_bytes())?;
-    file.commit()
+    file.commit()?;
+    Ok(protection)
 }
 
 /// Escribe `text` en `path` de forma atómica, con permisos de archivo público.

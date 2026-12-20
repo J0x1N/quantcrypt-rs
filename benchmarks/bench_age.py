@@ -144,6 +144,10 @@ def summarize(env: dict, runs: list[dict]) -> str:
         "",
         f"- Fecha: {env['date']}",
         f"- Máquina: {env['cpu']}, {env['cores']} núcleos, {env['ram_gib']} GiB RAM",
+        *([f"- Compilación: commit {env['build']['commit'][:10]}"
+           f"{' (con cambios sin confirmar)' if env['build']['tree_dirty'] else ''}, "
+           f"{env['build']['rustc']}, alimentación: {env['build']['power'] or 'desconocida'}"]
+          if env.get("build", {}).get("commit") else []),
         f"- Sistema: {env['os']} ({env['arch']}), Python {env['python']}, {env['rustc']}",
         "",
         "Mediana de N procesos independientes, con las variantes alternadas sobre el mismo archivo. "
@@ -188,6 +192,30 @@ def summarize(env: dict, runs: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def build_info() -> dict:
+    """Qué se ha medido exactamente: commit, si el árbol tenía cambios, compilador, hash de
+    cada binario y si el equipo estaba con batería. Sin rutas ni datos del usuario."""
+    def run(*argv: str) -> str | None:
+        try:
+            return subprocess.run(argv, cwd=ROOT, capture_output=True, text=True,
+                                  check=True, timeout=20).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+    status = run("git", "status", "--porcelain")
+    power = None
+    if sys.platform == "darwin":
+        first = (run("pmset", "-g", "ps") or "").splitlines()[:1]
+        power = first[0].replace("Now drawing from ", "").strip("'") if first else None
+    return {
+        "commit": run("git", "rev-parse", "HEAD"),
+        "tree_dirty": None if status is None else bool(status),
+        "rustc": run("rustc", "--version"),
+        "binaries_sha256": {b.name: sha256(b) for b in (CLI, V1_DECRYPT, V1_COST) if b.exists()},
+        "power": power,
+    }
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--sizes", default="1,100,1024", help="tamaños en MiB, separados por comas")
@@ -209,6 +237,7 @@ def main() -> None:
         sys.exit(f"Hacen falta ~{need / 1024 ** 3:.1f} GiB libres en disco.")
 
     env = bench.environment()
+    env["build"] = build_info()
     env["rustc"] = subprocess.check_output(["rustc", "--version"], text=True).strip()
     out = args.out or HERE / "results" / datetime.now().strftime("age-%Y-%m-%d_%H%M%S")
     out.mkdir(parents=True, exist_ok=True)

@@ -23,9 +23,9 @@ quantcrypt keygen -o ana-firma.key --sign     # para firmar (ML-DSA-65)
 quantcrypt keygen -o ci.key --sign=ml-dsa-87   # para firmar, otro nivel
 ```
 
-Cada `keygen` crea dos archivos: la clave secreta, con permisos `0600`, y la pública al lado, con `.pub`. Nunca sobrescribe una clave existente.
+Cada `keygen` crea dos archivos: la clave secreta, legible solo por tu usuario, y la pública al lado, con `.pub`. En Unix tiene permisos `0600`; en Windows se le pone una ACL con una sola entrada (tu usuario) antes de escribir nada, usando `icacls`, y si no se consigue el programa lo avisa. Nunca sobrescribe una clave existente.
 
-La clave secreta se cifra con una passphrase, que se pide por terminal. En scripts se pasa con `--passphrase-file ARCHIVO` (primera línea del archivo, de hasta 4 KiB). `--no-passphrase` la guarda en claro y hay que pedirlo expresamente. No existe forma de pasar una passphrase como argumento: quedaría en el historial y en la lista de procesos.
+La clave secreta se cifra con una passphrase, que se pide por terminal. En scripts se pasa con `--passphrase-file ARCHIVO` (primera línea del archivo, de hasta 4 KiB). `--no-passphrase` la guarda en claro y hay que pedirlo expresamente. En Unix, si ese archivo lo puede leer alguien más que tú (permisos distintos de `0600`), el programa lo avisa en stderr; `--quiet` lo silencia. No existe forma de pasar una passphrase como argumento: quedaría en el historial y en la lista de procesos.
 
 ```bash
 quantcrypt key show ana.key                   # tipo, identificador, clave pública
@@ -41,10 +41,12 @@ quantcrypt key export ana.key -o ana-age.txt  # sacarla en formato age, SIN cifr
 quantcrypt encrypt -R ana.key.pub informe.pdf             # → informe.pdf.age
 quantcrypt decrypt -i ana.key informe.pdf.age             # → informe.pdf
 quantcrypt decrypt -i ana.key informe.pdf.age -o otro.pdf
+quantcrypt decrypt --check -i ana.key informe.pdf.age     # solo comprueba, no escribe nada
 ```
 
 - `-R` lee destinatarios de un archivo; `-r age1pq1…` los toma del argumento. Ambos se pueden repetir, hasta 64 destinatarios: cualquiera de ellos podrá descifrar.
 - `-i` se puede repetir: se prueban todas las claves dadas.
+- `--check` descifra y autentica todo el archivo, pero descarta el resultado: no crea ningún archivo, ni temporal, así que sirve para comprobar una copia de seguridad o un archivo migrado sin dejar el contenido en el disco. No se combina con `-o` ni con `--force`.
 - Si el archivo de salida existe, el comando se detiene. `--force` lo reemplaza.
 - La entrada y la salida no pueden ser el mismo archivo, ni con `--force`.
 - La salida se escribe en un temporal y solo aparece con su nombre cuando está completa. Si falla la autenticación, se llena el disco o pulsas Ctrl-C, no queda nada a medias y lo que hubiera antes sigue intacto.
@@ -206,6 +208,18 @@ Es ML-DSA puro (FIPS 204), aleatorizado, con contexto `quantcrypt-rs/file-signat
 
 El `key-id` son los primeros 16 bytes, en hexadecimal, de SHA3-256 sobre el algoritmo y la clave pública. La firma cubre el contenido del archivo, no su nombre ni sus fechas.
 
+## Verificar un binario descargado
+
+Cada ejecución del flujo `Build` deja, junto al binario y a `LICENSE`, estos archivos:
+
+- `THIRD-PARTY-LICENSES.txt`: licencia de cada dependencia incluida en el binario.
+- `sbom.cdx.json`: lista de componentes (CycloneDX 1.5) con versión, licencia y SHA-256 del paquete.
+- `SHA256SUMS`: suma SHA-256 de todo lo anterior. Comprobación: `shasum -a 256 -c SHA256SUMS` (o `sha256sum -c`).
+
+Además se genera una atestación de procedencia de GitHub, que liga cada archivo al commit y al flujo que lo construyó: `gh attestation verify quantcrypt --repo <propietario>/<repositorio>`.
+
+Todo se genera con `python3 scripts/release_assets.py <directorio>`, que se puede ejecutar en local.
+
 ## Límites conocidos
 
 - **Sin auditoría externa.** Además, `ml-dsa`, el soporte poscuántico del crate `age` y varias de sus dependencias son recientes.
@@ -214,5 +228,5 @@ El `key-id` son los primeros 16 bytes, en hexadecimal, de SHA3-256 sobre el algo
 - **Un archivo age no autentica a quien lo envía.** Para eso están las firmas.
 - **No se ocultan el tamaño ni el número de destinatarios.** El tamaño del archivo cifrado revela el del original.
 - **Hasta 64 destinatarios** y 128 KiB de cabecera.
-- **En Windows no se ajustan las ACL** de los archivos de clave secreta: heredan los permisos de la carpeta. La herramienta avisa al guardar una clave sin cifrar. Allí tampoco se puede garantizar que un renombrado sobreviva a un corte de corriente (en Unix se sincroniza además el directorio), y cerrar la ventana de la consola puede terminar el proceso antes de que se borre un temporal.
+- **Windows.** Las claves secretas se guardan con una ACL de un solo usuario mediante `icacls.exe` y `whoami.exe` de `System32`; si alguno falla, el archivo se guarda igual con los permisos de su carpeta y se avisa (solo para claves sin cifrar). El aviso por una passphrase en un archivo demasiado abierto no existe en Windows. Allí tampoco se puede garantizar que un renombrado sobreviva a un corte de corriente (en Unix se sincroniza además el directorio), y cerrar la ventana de la consola puede terminar el proceso antes de que se borre un temporal.
 - **`--threads` admite de 1 a 32**, y cada hilo añade en torno a 1,5 MiB. **La memoria crece con `--threads`.** Con el valor por defecto (hasta 4), descifrar con una clave protegida usa unos 47 MiB; con 8 hilos, unos 53 MiB.
