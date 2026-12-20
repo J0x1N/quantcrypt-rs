@@ -187,6 +187,19 @@ impl SecretKey {
         text.push_str(&line);
         Ok(text)
     }
+
+    /// Serializa y guarda la clave de forma atómica. Sin passphrase, requiere que los
+    /// permisos se puedan restringir al usuario actual antes de escribir.
+    pub fn write_key_file(
+        &self,
+        path: &Path,
+        passphrase: Option<&str>,
+        params: ProtectionParams,
+        overwrite: Overwrite,
+    ) -> Result<FileProtection, Error> {
+        let text = self.to_key_file(passphrase, params)?;
+        write_key_text(path, &text, overwrite, passphrase.is_some())
+    }
 }
 
 enum Protection {
@@ -402,17 +415,27 @@ pub fn read_secret_text(path: &Path) -> Result<Zeroizing<String>, Error> {
 
 /// Escribe `text` en `path` de forma atómica, legible solo por el usuario actual.
 ///
-/// En Unix el archivo se crea con modo 0600. En Windows se sustituye su ACL por una con un
-/// único usuario (el actual) antes de escribir nada. Si no se pudo restringir, se guarda igual
-/// y se devuelve [`FileProtection::Inherited`]: quien llama debe avisar.
+/// En Unix el archivo se crea con modo 0600. En Windows se restringe la ACL al usuario
+/// actual antes de escribir. Si la restricción falla, devuelve [`Error::PrivateKeyPermissions`].
 pub fn write_secret_file(
     path: &Path,
     text: &str,
     overwrite: Overwrite,
 ) -> Result<FileProtection, Error> {
+    write_key_text(path, text, overwrite, false)
+}
+
+fn write_key_text(
+    path: &Path,
+    text: &str,
+    overwrite: Overwrite,
+    encrypted: bool,
+) -> Result<FileProtection, Error> {
     let mut file = AtomicFile::create(path, &[], overwrite)?;
-    // Antes de escribir: el contenido nunca está en un archivo con permisos más amplios.
     let protection = file.restrict_to_owner();
+    if protection == FileProtection::Inherited && !encrypted {
+        return Err(Error::PrivateKeyPermissions);
+    }
     file.file().write_all(text.as_bytes())?;
     file.commit()?;
     Ok(protection)

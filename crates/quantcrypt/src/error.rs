@@ -94,6 +94,10 @@ pub enum Error {
     #[error("la ruta de salida existe y no es un archivo normal")]
     OutputNotAFile,
 
+    /// El sistema no pudo restringir al usuario actual un archivo de clave sin cifrar.
+    #[error("no se han podido restringir los permisos de la clave sin cifrar al usuario actual")]
+    PrivateKeyPermissions,
+
     /// Quien llama canceló la operación.
     #[error("operación cancelada")]
     Cancelled,

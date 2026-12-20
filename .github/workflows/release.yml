@@ -1,9 +1,9 @@
 # Compila binarios para los tres sistemas y los deja como artefactos de la ejecución.
 # No publica nada: ni releases de GitHub ni paquetes en crates.io.
 #
-# Cada artefacto lleva el binario, LICENSE, las licencias de terceros, un SBOM (CycloneDX),
-# SHA256SUMS y una atestación de procedencia de GitHub (ligada a este commit y a este flujo).
-# Para comprobar un binario descargado:  gh attestation verify <archivo> --repo <propietario>/<repo>
+# Cada tar.gz lleva el binario, LICENSE, las licencias de terceros, un SBOM (CycloneDX) y SHA256SUMS.
+# GitHub atestigua el tar.gz y cada archivo. Verifica cualquiera con
+# gh attestation verify <archivo> --repo <propietario>/<repo>
 #
 # El binario es `quantcrypt`, la herramienta de terminal.
 # Se lanza a mano o con un tag `rs-v*` (el prefijo evita chocar con los tags del original).
@@ -39,19 +39,29 @@ jobs:
       - run: cargo build --release --locked -p quantcrypt-cli
       - name: Reunir archivos
         shell: bash
+        env:
+          ARCHIVE: quantcrypt-${{ runner.os }}-${{ runner.arch }}.tar.gz
         run: |
           mkdir dist
           bin=target/release/quantcrypt
-          [ "$RUNNER_OS" = "Windows" ] && bin="$bin.exe"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            bin="$bin.exe"
+          fi
           cp "$bin" LICENSE dist/
-          py=python3; command -v python3 >/dev/null || py=python
+          py=python3
+          command -v python3 >/dev/null || py=python
+          "$py" scripts/check_tracked_files.py
           # Licencias de terceros, SBOM y SHA256SUMS de todo lo anterior.
           "$py" scripts/release_assets.py dist
+          # GitHub pierde el modo ejecutable al comprimir rutas directamente.
+          COPYFILE_DISABLE=1 tar -czf "$ARCHIVE" -C dist .
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/*
+          subject-path: |
+            dist/*
+            quantcrypt-${{ runner.os }}-${{ runner.arch }}.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: quantcrypt-${{ runner.os }}-${{ runner.arch }}
-          path: dist/
+          path: quantcrypt-${{ runner.os }}-${{ runner.arch }}.tar.gz
+          archive: false
           if-no-files-found: error

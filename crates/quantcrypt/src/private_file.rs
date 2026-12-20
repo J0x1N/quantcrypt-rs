@@ -7,10 +7,7 @@
 //!   entrada, el usuario actual, usando las herramientas del propio sistema (`icacls.exe` y
 //!   `whoami.exe`, desde `%SystemRoot%\System32`). No requiere `unsafe` ni dependencias.
 //!
-//! Si no se puede aplicar, el archivo se guarda igualmente y el resultado es
-//! [`FileProtection::Inherited`], para que el llamante lo avise. No hacerlo fallar es
-//! deliberado: una clave que no se puede guardar es peor que una guardada con los permisos de
-//! su carpeta, que es el comportamiento anterior y está documentado.
+//! Si la ACL no se puede aplicar, solo se permite guardar claves cifradas con passphrase.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -20,7 +17,7 @@ use std::path::Path;
 pub enum FileProtection {
     /// Solo el usuario actual puede leerlo.
     OwnerOnly,
-    /// Hereda los permisos de su carpeta: pueden poder leerlo otros usuarios.
+    /// La restricción no se pudo aplicar. Otros usuarios podrían leer el archivo cifrado.
     Inherited,
 }
 

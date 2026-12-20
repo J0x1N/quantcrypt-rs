@@ -29,6 +29,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 ROOT_PACKAGE = "quantcrypt-cli"
 LICENSE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE)([-_.].*)?$", re.IGNORECASE)
+LICENSES = ROOT / "licenses"
+# Alternativas permisivas y avisos revisados para las versiones cuyo paquete no trae el texto.
+SUPPLEMENTAL_LICENSES = {
+    ("age", "0.13.0"): ("age.MIT",),
+    ("age-core", "0.13.0"): ("age.MIT",),
+    ("block2", "0.6.2"): ("objc2.LICENSE.md", "MIT.txt"),
+    ("cookie-factory", "0.3.3"): ("cookie-factory.MIT",),
+    ("dispatch2", "0.3.1"): ("objc2.LICENSE.md", "MIT.txt"),
+    ("fluent-langneg", "0.13.1"): ("fluent-langneg.MIT",),
+    ("intl_pluralrules", "7.0.2"): ("intl_pluralrules.MIT",),
+    ("io_tee", "0.1.1"): ("Apache-2.0.txt",),
+    ("objc2", "0.6.5"): ("objc2.LICENSE.md", "MIT.txt"),
+    ("objc2-encode", "4.1.0"): ("objc2.LICENSE.md", "MIT.txt"),
+}
 
 
 def metadata() -> dict:
@@ -84,7 +98,13 @@ def license_files(pkg: dict) -> list[Path]:
     explicit = pkg.get("license_file")
     if explicit and (base / explicit).is_file() and (base / explicit) not in files:
         files.append(base / explicit)
-    return files
+    key = (pkg["name"], pkg["version"])
+    if files:
+        return files
+    if key == ("r-efi", "7.2.0"):
+        # AUTHORS contiene el texto MIT y los avisos de copyright del paquete.
+        return [base / "AUTHORS"]
+    return [LICENSES / name for name in SUPPLEMENTAL_LICENSES.get(key, ())]
 
 
 def main() -> int:
@@ -122,16 +142,18 @@ def main() -> int:
         components.append(comp)
 
         files = license_files(pkg)
-        if not files:
+        if not files or any(not f.is_file() for f in files):
             missing.append(f"{pkg['name']} {pkg['version']}")
+            continue
         header = f"{pkg['name']} {pkg['version']}  ({lic or pkg.get('license_file') or 'sin licencia declarada'})"
         body = "\n\n".join(
             f"--- {f.name} ---\n{f.read_text(encoding='utf-8', errors='replace').strip()}" for f in files
         )
-        if not files:
-            body = (f"El paquete publicado no incluye un archivo de licencia; se aplica la declarada "
-                    f"en su Cargo.toml: {lic or 'ninguna'}.")
         texts.append(f"{'=' * 78}\n{header}\n{'=' * 78}\n{body}\n")
+
+    if missing:
+        print("Falta el texto de licencia:", ", ".join(missing), file=sys.stderr)
+        return 1
 
     members_text = "\n".join(sorted(by_id[m]["name"] for m in members))
     intro = (
@@ -168,8 +190,6 @@ def main() -> int:
     (out / "SHA256SUMS").write_text("\n".join(sums_lines) + "\n", encoding="utf-8")
 
     print(f"{len(components)} dependencias en {out}")
-    if missing:
-        print("sin archivo de licencia:", ", ".join(missing), file=sys.stderr)
     return 0
 
 

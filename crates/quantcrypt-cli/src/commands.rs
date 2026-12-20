@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use quantcrypt::legacy;
 use quantcrypt::sign::{self, Signature, SignatureAlgorithm, SigningKey, VerifyingKey};
 use quantcrypt::{
-    Decryptor, Encryptor, Error, FileProtection, Identity, Inspection, KeyFile, Overwrite,
-    ProtectionParams, Recipient, SecretKey,
+    Decryptor, Encryptor, Error, Identity, Inspection, KeyFile, Overwrite, ProtectionParams,
+    Recipient, SecretKey,
 };
 use serde_json::json;
 use zeroize::Zeroizing;
@@ -157,18 +157,6 @@ fn public_path(secret: &Path) -> PathBuf {
     name.into()
 }
 
-/// Aviso sobre los permisos de una clave secreta guardada sin cifrar, solo cuando no se han
-/// podido restringir al usuario actual (en Windows, si `icacls` no está o falla).
-fn permissions_note(protection: FileProtection) -> Option<&'static str> {
-    match protection {
-        FileProtection::OwnerOnly => None,
-        FileProtection::Inherited => Some(
-            "Aviso: no se han podido restringir los permisos del archivo; hereda los de su \
-             carpeta. Guárdalo en una carpeta que solo pueda leer tu usuario.",
-        ),
-    }
-}
-
 fn keygen(args: Keygen, out: &Output) -> Result<()> {
     let public = public_path(&args.output);
     // Se comprueba antes de preguntar nada. No hay --force: reemplazar una clave secreta
@@ -198,12 +186,13 @@ fn keygen(args: Keygen, out: &Output) -> Result<()> {
             Level::MlDsa87 => SignatureAlgorithm::MlDsa87,
         })?),
     };
-    let text = key.to_key_file(
+    key.write_key_file(
+        &args.output,
         passphrase.as_deref().map(String::as_str),
         ProtectionParams::default(),
-    )?;
-    let protection = quantcrypt::write_secret_file(&args.output, &text, Overwrite::Deny)
-        .map_err(|e| Failure::from(e).at(&args.output))?;
+        Overwrite::Deny,
+    )
+    .map_err(|e| Failure::from(e).at(&args.output))?;
     quantcrypt::write_public_file(&public, &key.public_file_text(), Overwrite::Deny).map_err(
         |e| {
             Failure::from(e)
@@ -222,10 +211,6 @@ fn keygen(args: Keygen, out: &Output) -> Result<()> {
             );
             if passphrase.is_none() {
                 text.push_str("\nAviso: la clave secreta está guardada sin cifrar.");
-                if let Some(note) = permissions_note(protection) {
-                    text.push('\n');
-                    text.push_str(note);
-                }
             }
             text.push_str("\nHaz una copia de la clave secreta: sin ella no hay forma de recuperar lo cifrado.");
             text
@@ -290,19 +275,17 @@ fn key(command: KeyCommand, out: &Output) -> Result<()> {
                     "--new-passphrase-file, o usa --no-passphrase",
                 )?)
             };
-            let text = key.to_key_file(
+            key.write_key_file(
+                &path,
                 new.as_deref().map(String::as_str),
                 ProtectionParams::default(),
-            )?;
-            let protection = quantcrypt::write_secret_file(&path, &text, Overwrite::Allow)
-                .map_err(|e| Failure::from(e).at(&path))?;
+                Overwrite::Allow,
+            )
+            .map_err(|e| Failure::from(e).at(&path))?;
             out.done(
                 || match new {
                     Some(_) => "Passphrase actualizada.".into(),
-                    None => match permissions_note(protection) {
-                        Some(note) => format!("La clave ha quedado guardada sin cifrar.\n{note}"),
-                        None => "La clave ha quedado guardada sin cifrar.".into(),
-                    },
+                    None => "La clave ha quedado guardada sin cifrar.".into(),
                 },
                 || json!({ "key_id": key.key_id(), "protected": new.is_some() }),
             );
@@ -330,19 +313,14 @@ fn key(command: KeyCommand, out: &Output) -> Result<()> {
             text.push('\n');
             text.push_str(&secret);
             text.push('\n');
-            let protection = quantcrypt::write_secret_file(&output, &text, Overwrite::Deny)
+            quantcrypt::write_secret_file(&output, &text, Overwrite::Deny)
                 .map_err(|e| Failure::from(e).at(&output))?;
             out.done(
                 || {
-                    let mut text = format!(
+                    format!(
                         "Clave exportada SIN CIFRAR a {}\nBórrala cuando ya no la necesites.",
                         ui::shown(&output)
-                    );
-                    if let Some(note) = permissions_note(protection) {
-                        text.push('\n');
-                        text.push_str(note);
-                    }
-                    text
+                    )
                 },
                 || json!({ "output": output.display().to_string() }),
             );
@@ -980,17 +958,4 @@ fn inspect(args: Inspect, out: &Output) -> Result<()> {
         println!("{text}");
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::permissions_note;
-    use quantcrypt::FileProtection;
-
-    #[test]
-    fn the_permissions_note_appears_only_when_the_file_could_not_be_restricted() {
-        assert!(permissions_note(FileProtection::OwnerOnly).is_none());
-        let note = permissions_note(FileProtection::Inherited).unwrap();
-        assert!(note.contains("permisos") && note.contains("carpeta"));
-    }
 }

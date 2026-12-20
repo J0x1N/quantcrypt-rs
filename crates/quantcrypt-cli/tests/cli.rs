@@ -171,6 +171,56 @@ fn keygen_creates_a_protected_pair() {
     assert!(s.read("ana.key.pub").starts_with(b"age1pq1"));
 }
 
+#[cfg(windows)]
+#[test]
+fn a_missing_acl_tool_blocks_cleartext_key_writes() {
+    let s = Sandbox::new();
+    let run_without_acl = |args: &[&str]| {
+        s.command(args)
+            .env("SystemRoot", s.path("missing"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+
+    let output = run_without_acl(&["keygen", "-o", "clear.key", "--no-passphrase"]);
+    assert_code(&output, 1);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("restringir los permisos"));
+    assert_eq!(s.files(), ["pass.txt", "wrong.txt"]);
+
+    assert_code(
+        &run_without_acl(&["keygen", "-o", "ana.key", "--passphrase-file", "pass.txt"]),
+        0,
+    );
+    let original = s.read("ana.key");
+    let files = s.files();
+    assert_code(
+        &run_without_acl(&[
+            "key",
+            "passwd",
+            "ana.key",
+            "--passphrase-file",
+            "pass.txt",
+            "--no-passphrase",
+        ]),
+        1,
+    );
+    assert_eq!(s.read("ana.key"), original);
+    assert_code(
+        &run_without_acl(&[
+            "key",
+            "export",
+            "ana.key",
+            "--passphrase-file",
+            "pass.txt",
+            "-o",
+            "ana.txt",
+        ]),
+        1,
+    );
+    assert_eq!(s.files(), files);
+}
+
 #[test]
 fn keygen_for_signing_at_every_level() {
     let s = Sandbox::new();
