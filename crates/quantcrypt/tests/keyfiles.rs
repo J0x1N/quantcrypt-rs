@@ -250,26 +250,28 @@ fn a_secret_file_reports_that_it_is_owner_only() {
 fn acl_of(path: &std::path::Path) -> String {
     let root = std::env::var("SystemRoot").unwrap();
     let out = std::process::Command::new(format!("{root}\\System32\\icacls.exe"))
-        .arg(path)
+        .current_dir(path.parent().unwrap())
+        .arg(path.file_name().unwrap())
         .output()
         .unwrap();
     assert!(out.status.success());
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+#[cfg(windows)]
+fn acl_entries<'a>(acl: &'a str, path: &std::path::Path) -> Vec<&'a str> {
+    let name = path.file_name().unwrap().to_string_lossy();
+    acl.lines()
+        .map(|l| l.trim().trim_start_matches(name.as_ref()).trim())
+        .filter(|l| l.contains(":("))
+        .collect()
+}
+
 /// Ninguna entrada que no sea el usuario actual, y ninguna heredada.
 #[cfg(windows)]
 fn assert_owner_only(path: &std::path::Path) {
     let acl = acl_of(path);
-    let entries: Vec<&str> = acl
-        .lines()
-        .map(|l| {
-            l.trim()
-                .trim_start_matches(&path.display().to_string())
-                .trim()
-        })
-        .filter(|l| l.contains(":("))
-        .collect();
+    let entries = acl_entries(&acl, path);
     assert_eq!(entries.len(), 1, "{acl}");
     let entry = entries[0];
     assert!(entry.ends_with(":(F)"), "{acl}");
@@ -299,8 +301,13 @@ fn on_windows_secret_files_are_restricted_to_the_current_user() {
     write_public_file(&public, "publico", Overwrite::Deny).unwrap();
 
     assert_owner_only(&secret);
-    // El archivo público sigue heredando: lo puede leer cualquiera con acceso a la carpeta.
-    assert!(acl_of(&public).contains("(I)"));
+    // El archivo público conserva la DACL normal de un archivo nuevo de la carpeta.
+    let ordinary = dir.path().join("normal");
+    fs::write(&ordinary, "normal").unwrap();
+    assert_eq!(
+        acl_entries(&acl_of(&public), &public),
+        acl_entries(&acl_of(&ordinary), &ordinary)
+    );
     // Y el dueño lo sigue leyendo.
     assert_eq!(fs::read_to_string(&secret).unwrap(), "secreto");
 
@@ -312,7 +319,7 @@ fn on_windows_secret_files_are_restricted_to_the_current_user() {
         .status()
         .unwrap();
     assert!(status.success());
-    assert!(acl_of(&secret).contains("Everyone"));
+    assert_eq!(acl_entries(&acl_of(&secret), &secret).len(), 2);
     write_secret_file(&secret, "otro", Overwrite::Allow).unwrap();
     assert_owner_only(&secret);
     assert_eq!(fs::read_to_string(&secret).unwrap(), "otro");
