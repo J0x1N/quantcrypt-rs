@@ -1173,7 +1173,7 @@ dependencies = [
 
 [[package]]
 name = "quantcrypt"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "age",
  "age-core",
@@ -1203,7 +1203,7 @@ dependencies = [
 
 [[package]]
 name = "quantcrypt-legacy"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "aes",
  "aes-siv",

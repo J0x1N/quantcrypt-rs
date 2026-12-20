@@ -13,6 +13,7 @@ dependencias normales o de compilación. Las de test no se incluyen. El resultad
 en todos los sistemas (se incluyen las dependencias de cualquier plataforma).
 
     python3 scripts/release_assets.py DIRECTORIO_DE_SALIDA
+    python3 scripts/release_assets.py --verify DIRECTORIO     # comprueba un SHA256SUMS existente
 
 Solo usa la biblioteca estándar de Python 3.9 o superior.
 """
@@ -53,8 +54,29 @@ def metadata() -> dict:
     return json.loads(out)
 
 
+def built_for_the_binary() -> set[tuple[str, str]]:
+    """(nombre, versión) de lo que de verdad compila `quantcrypt-cli`, para cualquier sistema.
+
+    `cargo metadata` resuelve las características de todo el espacio de trabajo a la vez
+    (incluidas las que piden los tests), así que su grafo puede traer paquetes que el binario
+    no usa. `cargo tree` mira solo el paquete pedido."""
+    out = subprocess.run(
+        ["cargo", "tree", "--locked", "-p", ROOT_PACKAGE, "--target", "all",
+         "-e", "normal,build", "--prefix", "none", "--format", "{p}"],
+        cwd=ROOT, check=True, capture_output=True, text=True,
+    ).stdout
+    found = set()
+    for line in out.splitlines():
+        match = re.match(r"(\S+) v(\S+)", line)
+        if match:
+            found.add((match.group(1), match.group(2)))
+    return found
+
+
 def shipped_ids(meta: dict) -> list[str]:
     """Identificadores de los paquetes alcanzables desde el binario, sin dependencias de test."""
+    built = built_for_the_binary()
+    by_id = {p["id"]: (p["name"], p["version"]) for p in meta["packages"]}
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
     start = next(p["id"] for p in meta["packages"] if p["name"] == ROOT_PACKAGE)
     seen, stack = set(), [start]
@@ -67,7 +89,7 @@ def shipped_ids(meta: dict) -> list[str]:
             kinds = {k["kind"] for k in dep["dep_kinds"]}
             if kinds - {"dev"}:  # normal (None) o build
                 stack.append(dep["pkg"])
-    return sorted(seen)
+    return sorted(pid for pid in seen if by_id[pid] in built)
 
 
 def lock_checksums() -> dict[tuple[str, str], str]:
@@ -107,7 +129,42 @@ def license_files(pkg: dict) -> list[Path]:
     return [LICENSES / name for name in SUPPLEMENTAL_LICENSES.get(key, ())]
 
 
+def write_lf(path: Path, text: str) -> None:
+    r"""Escribe con saltos de línea `\n` en todos los sistemas. `write_text` en Windows los
+    convierte en `\r\n`, y un SHA256SUMS así no lo acepta `sha256sum -c`."""
+    path.write_bytes(text.encode("utf-8"))
+
+
+def verify(directory: Path) -> int:
+    """Comprueba SHA256SUMS como lo haría `sha256sum -c`: líneas `hash␠␠nombre` terminadas en
+    `\\n` (un `\\r` sobrante falla), cada archivo presente y sin archivos de más."""
+    raw = (directory / "SHA256SUMS").read_bytes()
+    if b"\r" in raw:
+        print("SHA256SUMS contiene retornos de carro", file=sys.stderr)
+        return 1
+    listed, bad = set(), 0
+    for line in raw.decode("utf-8").splitlines():
+        digest, sep, name = line.partition("  ")
+        target = directory / name
+        if not sep or len(digest) != 64 or "/" in name or not target.is_file():
+            print(f"línea no válida: {line!r}", file=sys.stderr)
+            bad += 1
+        elif hashlib.sha256(target.read_bytes()).hexdigest() != digest:
+            print(f"{name}: la suma no coincide", file=sys.stderr)
+            bad += 1
+        listed.add(name)
+    extra = {f.name for f in directory.iterdir() if f.is_file()} - listed - {"SHA256SUMS"}
+    for name in sorted(extra):
+        print(f"{name}: no está en SHA256SUMS", file=sys.stderr)
+    if bad or extra:
+        return 1
+    print(f"{len(listed)} archivos comprobados")
+    return 0
+
+
 def main() -> int:
+    if len(sys.argv) == 3 and sys.argv[1] == "--verify":
+        return verify(Path(sys.argv[2]))
     if len(sys.argv) != 2:
         print(__doc__)
         return 2
@@ -161,7 +218,7 @@ def main() -> int:
         f"El propio proyecto se distribuye con el archivo LICENSE.\n"
         f"Paquetes del proyecto (no listados aquí): {members_text.replace(chr(10), ', ')}.\n\n"
     )
-    (out / "THIRD-PARTY-LICENSES.txt").write_text(intro + "\n".join(texts), encoding="utf-8")
+    write_lf(out / "THIRD-PARTY-LICENSES.txt", intro + "\n".join(texts))
 
     sbom = {
         "bomFormat": "CycloneDX",
@@ -181,13 +238,13 @@ def main() -> int:
         },
         "components": components,
     }
-    (out / "sbom.cdx.json").write_text(json.dumps(sbom, indent=2) + "\n", encoding="utf-8")
+    write_lf(out / "sbom.cdx.json", json.dumps(sbom, indent=2) + "\n")
 
     sums_lines = []
     for f in sorted(out.iterdir()):
         if f.is_file() and f.name != "SHA256SUMS":
             sums_lines.append(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}")
-    (out / "SHA256SUMS").write_text("\n".join(sums_lines) + "\n", encoding="utf-8")
+    write_lf(out / "SHA256SUMS", "\n".join(sums_lines) + "\n")
 
     print(f"{len(components)} dependencias en {out}")
     return 0

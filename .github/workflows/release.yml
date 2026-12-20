@@ -6,13 +6,14 @@
 # gh attestation verify <archivo> --repo <propietario>/<repo>
 #
 # El binario es `quantcrypt`, la herramienta de terminal.
-# Se lanza a mano o con un tag `rs-v*` (el prefijo evita chocar con los tags del original).
+# Se lanza a mano o con un tag `v*` (los del original no llevan la `v`: 1.0.1, 1.0.0...).
+# Con un tag, su nombre debe ser `v` + la versión de Cargo.toml.
 name: Build
 
 on:
   workflow_dispatch:
   push:
-    tags: ["rs-v*"]
+    tags: ["v*"]
 
 permissions:
   contents: read
@@ -34,6 +35,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: La versión coincide con el tag
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "El tag $GITHUB_REF_NAME no corresponde a la versión $version de Cargo.toml" >&2
+            exit 1
+          fi
       - run: rustup toolchain install --no-self-update
       - run: cargo test --workspace --release --locked
       - run: cargo build --release --locked -p quantcrypt-cli
@@ -53,8 +63,34 @@ jobs:
           "$py" scripts/check_tracked_files.py
           # Licencias de terceros, SBOM y SHA256SUMS de todo lo anterior.
           "$py" scripts/release_assets.py dist
+          "$py" scripts/release_assets.py --verify dist
           # GitHub pierde el modo ejecutable al comprimir rutas directamente.
           COPYFILE_DISABLE=1 tar -czf "$ARCHIVE" -C dist .
+      # Se prueba el archivo tal como lo descargará un usuario, antes de atestiguarlo.
+      - name: Probar el archivo empaquetado
+        shell: bash
+        env:
+          ARCHIVE: quantcrypt-${{ runner.os }}-${{ runner.arch }}.tar.gz
+        run: |
+          py=python3
+          command -v python3 >/dev/null || py=python
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          check=$(mktemp -d)
+          tar -xzf "$ARCHIVE" -C "$check"
+          "$py" scripts/release_assets.py --verify "$check"
+          cd "$check"
+          bin=./quantcrypt
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            bin=./quantcrypt.exe
+          fi
+          "$bin" --version | grep -F "$version"
+          printf 'contenido de prueba\n' > nota.txt
+          "$bin" keygen -q -o k.key --no-passphrase
+          "$bin" encrypt -q -R k.key.pub nota.txt
+          rm nota.txt
+          "$bin" decrypt --check -q -i k.key nota.txt.age
+          "$bin" decrypt -q -i k.key nota.txt.age
+          test "$(cat nota.txt)" = "contenido de prueba"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |

@@ -3,17 +3,19 @@
 Cómo cifrar, descifrar, firmar y migrar archivos con la herramienta `quantcrypt`, qué hay dentro de cada archivo que escribe y qué no hace.
 
 > [!WARNING]
-> Proyecto en desarrollo y sin auditar. No lo uses todavía como única protección de datos importantes.
+> Versión beta sin auditoría criptográfica externa (pendiente). No la uses todavía como única protección de datos importantes.
 
 ## Instalación
 
-Hace falta [Rust](https://rustup.rs) 1.89 o posterior.
+**Binarios.** Cada release de GitHub trae un `.tar.gz` para Linux x86-64 (glibc 2.34 o posterior), macOS arm64 y Windows x86-64 (necesita el redistribuible de Visual C++). No están firmados ni notarizados: macOS y Windows avisarán. Comprueba antes su origen y su contenido, como se explica en [Verificar un binario descargado](#verificar-un-binario-descargado). En macOS, un archivo bajado con el navegador queda en cuarentena; tras verificarlo, `xattr -d com.apple.quarantine quantcrypt` lo libera.
+
+**Desde el código.** Hace falta [Rust](https://rustup.rs) 1.89 o posterior.
 
 ```bash
 cargo install --locked --path crates/quantcrypt-cli
 ```
 
-Instala el binario `quantcrypt`. `quantcrypt <comando> --help` describe cada comando.
+Los dos caminos instalan el binario `quantcrypt`. `quantcrypt <comando> --help` describe cada comando.
 
 ## Claves
 
@@ -90,7 +92,7 @@ quantcrypt migrate --old-key mlkem-secreta.qc -R ana.key.pub informe.kptn   # �
 quantcrypt migrate --old-symmetric-key clave.bin -R ana.key.pub informe.kptn -o informe.pdf.age
 ```
 
-El `.kptn` no se modifica ni se borra. Comprueba que el archivo nuevo se descifra bien antes de borrarlo tú.
+El `.kptn` no se modifica ni se borra. Antes de borrarlo tú, comprueba el archivo nuevo con `quantcrypt decrypt --check -i <tu clave> informe.age`: descifra y autentica todo sin escribir nada.
 
 Si al cifrarlo se usaron opciones distintas de las de por defecto, hay que repetirlas: `--context`, `--chunk-size` y `--kdf`. Están explicadas en [06 · Compatibilidad](06-compatibilidad.md).
 
@@ -210,15 +212,25 @@ El `key-id` son los primeros 16 bytes, en hexadecimal, de SHA3-256 sobre el algo
 
 ## Verificar un binario descargado
 
-Cada ejecución del flujo `Build` deja, junto al binario y a `LICENSE`, estos archivos:
+Cada release trae un archivo por sistema (`quantcrypt-Linux-X64.tar.gz`, `quantcrypt-macOS-ARM64.tar.gz`, `quantcrypt-Windows-X64.tar.gz`). Dentro hay:
 
+- `quantcrypt` (o `quantcrypt.exe`) y `LICENSE`.
 - `THIRD-PARTY-LICENSES.txt`: licencia de cada dependencia incluida en el binario.
-- `sbom.cdx.json`: lista de componentes (CycloneDX 1.5) con versión, licencia y SHA-256 del paquete.
-- `SHA256SUMS`: suma SHA-256 de todo lo anterior. Comprobación: `shasum -a 256 -c SHA256SUMS` (o `sha256sum -c`).
+- `sbom.cdx.json`: lista exacta de componentes (CycloneDX 1.5) con versión, licencia y SHA-256 del paquete.
+- `SHA256SUMS`: suma SHA-256 de todo lo anterior.
 
-Además se genera una atestación de procedencia de GitHub, que liga cada archivo al commit y al flujo que lo construyó: `gh attestation verify quantcrypt --repo <propietario>/<repositorio>`.
+Dos comprobaciones, que se complementan:
 
-Todo se genera con `python3 scripts/release_assets.py <directorio>`, que se puede ejecutar en local.
+```bash
+# 1. Procedencia: la atestación de GitHub liga el archivo al commit y al flujo que lo construyó.
+gh attestation verify quantcrypt-Linux-X64.tar.gz --repo J0x1N/quantcrypt-rs
+
+# 2. Contenido: descomprime y comprueba las sumas incluidas.
+mkdir quantcrypt && tar -xzf quantcrypt-Linux-X64.tar.gz -C quantcrypt && cd quantcrypt
+sha256sum -c SHA256SUMS        # en macOS: shasum -a 256 -c SHA256SUMS
+```
+
+La atestación cubre también cada archivo de dentro (`gh attestation verify quantcrypt --repo …`). Las sumas del release se publican además en sus notas. Todo se genera con `python3 scripts/release_assets.py <directorio>`, que se puede ejecutar en local, y `--verify <directorio>` comprueba un `SHA256SUMS`.
 
 ## Límites conocidos
 
