@@ -99,6 +99,18 @@ fn open(path: &Path) -> Result<File> {
     Ok(file)
 }
 
+/// Comprueba, antes de preguntar nada, que la entrada existe y se puede leer.
+///
+/// Solo abre archivos normales. Abrir y cerrar una tubería con nombre dejaría sin lector a
+/// quien escribe en ella, y la apertura que de verdad la lee esperaría para siempre.
+fn check_input(path: &Path) -> Result<()> {
+    let metadata = fs::metadata(path).map_err(|e| io_failure(e).at(path))?;
+    if metadata.is_file() || metadata.is_dir() {
+        open(path)?;
+    }
+    Ok(())
+}
+
 fn reader(input: &Place) -> Result<Box<dyn Read>> {
     Ok(match input {
         Place::File(path) => Box::new(open(path)?),
@@ -109,7 +121,7 @@ fn reader(input: &Place) -> Result<Box<dyn Read>> {
 /// `--force` permite reemplazar la salida, pero nunca una clave que se está usando.
 fn protect<'a>(output: &Path, keys: impl IntoIterator<Item = &'a PathBuf>) -> Result<()> {
     for key in keys {
-        if same_file::is_same_file(output, key).unwrap_or(false) {
+        if same_regular_file(output, key) {
             return Err(Failure::usage(
                 "la salida es uno de los archivos de clave de esta operación",
             )
@@ -119,13 +131,46 @@ fn protect<'a>(output: &Path, keys: impl IntoIterator<Item = &'a PathBuf>) -> Re
     Ok(())
 }
 
+/// `true` si las dos rutas son el mismo archivo normal. Solo se abren archivos normales:
+/// abrir una tubería con nombre para compararla bloquearía o consumiría su contenido.
+fn same_regular_file(a: &Path, b: &Path) -> bool {
+    let regular = |path: &Path| fs::metadata(path).is_ok_and(|m| m.is_file());
+    regular(a) && regular(b) && same_file::is_same_file(a, b).unwrap_or(false)
+}
+
+/// Sobra para el máximo de destinatarios por archivo (64, de unos 2 KB cada uno) con sus
+/// comentarios.
+const MAX_RECIPIENTS_FILE: u64 = 256 * 1024;
+
+fn read_recipients_file(path: &Path) -> Result<Zeroizing<String>> {
+    // `Zeroizing` porque pasar aquí una clave secreta por error es fácil.
+    let mut text = Zeroizing::new(String::new());
+    open(path)?
+        .take(MAX_RECIPIENTS_FILE + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::InvalidData => {
+                Failure::new(Kind::Error, "no es un archivo de texto").at(path)
+            }
+            _ => io_failure(e).at(path),
+        })?;
+    if text.len() as u64 > MAX_RECIPIENTS_FILE {
+        return Err(Failure::new(
+            Kind::Error,
+            "es demasiado grande para ser un archivo de destinatarios",
+        )
+        .at(path));
+    }
+    Ok(text)
+}
+
 fn recipients(args: &Recipients) -> Result<Vec<Recipient>> {
     let mut all = Vec::new();
     for text in &args.recipients {
         all.push(Recipient::parse(text)?);
     }
     for path in &args.recipients_files {
-        let text = quantcrypt::read_secret_text(path).map_err(|e| Failure::from(e).at(path))?;
+        let text = read_recipients_file(path)?;
         all.extend(Recipient::parse_file(&text).map_err(|e| Failure::from(e).at(path))?);
     }
     if all.is_empty() {
@@ -145,10 +190,42 @@ fn unlock_parsed(file: &KeyFile, path: &Path, passphrase_file: Option<&Path>) ->
     let passphrase = if file.is_protected() {
         Some(ui::existing_passphrase(passphrase_file, path)?)
     } else {
+        ui::warn_if_secret_exposed(path);
         None
     };
     file.open(passphrase.as_deref().map(String::as_str))
         .map_err(|e| Failure::from(e).at(path))
+}
+
+/// El archivo al que lleva `path` si es un enlace simbólico, para reescribir ese archivo y no
+/// sustituir el enlace. No usa `canonicalize`, que en Windows devuelve rutas `\\?\`.
+fn follow_links(path: &Path) -> Result<PathBuf> {
+    let mut current = path.to_owned();
+    for _ in 0..32 {
+        let metadata =
+            fs::symlink_metadata(&current).map_err(|e| Failure::from(Error::Io(e)).at(path))?;
+        if !metadata.is_symlink() {
+            return Ok(current);
+        }
+        let target = fs::read_link(&current).map_err(|e| Failure::from(Error::Io(e)).at(path))?;
+        // Un destino relativo lo es respecto a la carpeta del enlace; uno absoluto la sustituye.
+        current = current.parent().unwrap_or(Path::new("")).join(target);
+    }
+    Err(Failure::new(Kind::Error, "demasiados enlaces simbólicos").at(path))
+}
+
+/// Cuántos nombres tiene el archivo además de `path`. Reemplazarlo de forma atómica solo
+/// cambia ese: los demás siguen apuntando al contenido anterior.
+#[cfg(unix)]
+fn other_hard_links(path: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path).map_or(0, |m| m.nlink().saturating_sub(1))
+}
+
+/// La biblioteca estándar no da el número de enlaces en este sistema.
+#[cfg(not(unix))]
+fn other_hard_links(_path: &Path) -> u64 {
+    0
 }
 
 fn public_path(secret: &Path) -> PathBuf {
@@ -157,7 +234,19 @@ fn public_path(secret: &Path) -> PathBuf {
     name.into()
 }
 
+/// Las órdenes que escriben claves no admiten `-`: en las demás significa la salida
+/// estándar, y aquí dejaría una clave secreta en un archivo llamado `-`.
+fn must_be_a_file(output: &Path, command: &str) -> Result<()> {
+    if output.as_os_str() == "-" {
+        return Err(Failure::usage(format!(
+            "{command} escribe siempre en un archivo"
+        )));
+    }
+    Ok(())
+}
+
 fn keygen(args: Keygen, out: &Output) -> Result<()> {
+    must_be_a_file(&args.output, "keygen")?;
     let public = public_path(&args.output);
     // Se comprueba antes de preguntar nada. No hay --force: reemplazar una clave secreta
     // puede dejar archivos sin forma de abrirse.
@@ -275,19 +364,34 @@ fn key(command: KeyCommand, out: &Output) -> Result<()> {
                     "--new-passphrase-file, o usa --no-passphrase",
                 )?)
             };
+            let target = follow_links(&path)?;
+            let others = other_hard_links(&target);
             key.write_key_file(
-                &path,
+                &target,
                 new.as_deref().map(String::as_str),
                 ProtectionParams::default(),
                 Overwrite::Allow,
             )
             .map_err(|e| Failure::from(e).at(&path))?;
+            if others > 0 && !out.quiet {
+                eprintln!(
+                    "Aviso: {} tenía {others} nombre(s) más (enlaces duros). Siguen conteniendo \
+                     la versión anterior, con la protección anterior: bórralos.",
+                    ui::shown(&target)
+                );
+            }
             out.done(
                 || match new {
                     Some(_) => "Passphrase actualizada.".into(),
                     None => "La clave ha quedado guardada sin cifrar.".into(),
                 },
-                || json!({ "key_id": key.key_id(), "protected": new.is_some() }),
+                || {
+                    json!({
+                        "key_id": key.key_id(),
+                        "protected": new.is_some(),
+                        "other_hard_links": others,
+                    })
+                },
             );
         }
         KeyCommand::Export {
@@ -295,6 +399,7 @@ fn key(command: KeyCommand, out: &Output) -> Result<()> {
             output,
             passphrase_file,
         } => {
+            must_be_a_file(&output, "key export")?;
             if fs::symlink_metadata(&output).is_ok() {
                 return Err(Failure::new(Kind::OutputExists, "ya existe").at(&output));
             }
@@ -368,19 +473,18 @@ fn encrypt(args: Encrypt, out: &Output) -> Result<()> {
         }
         Place::File(output) => {
             protect(&output, &args.to.recipients_files)?;
-            let source = match &input {
-                Place::File(path) => Some((open(path)?, path.clone())),
-                Place::Standard => None,
-            };
+            if let Place::File(path) = &input {
+                check_input(path)?;
+            }
             let cancelled = ui::cancel_on_ctrl_c();
             let mut meter = Meter::new(out.quiet || out.json, cancelled.clone());
-            let bytes = match source {
-                Some((_, path)) => encryptor
-                    .encrypt_file(&path, &output, overwrite(args.force), |p| {
+            let bytes = match &input {
+                Place::File(path) => encryptor
+                    .encrypt_file(path, &output, overwrite(args.force), |p| {
                         meter.update("Cifrando", p.done, p.total)
                     })
                     .map_err(|e| interrupted(&cancelled, e).at(&output))?,
-                None => encryptor
+                Place::Standard => encryptor
                     .encrypt_reader_to_file(
                         ui::Stdin::new(cancelled.clone()),
                         &output,
@@ -419,7 +523,9 @@ fn interrupted(cancelled: &std::sync::atomic::AtomicBool, error: Error) -> Failu
 fn identities(path: &Path, passphrase_file: Option<&Path>) -> Result<Vec<Identity>> {
     let text = quantcrypt::read_secret_text(path).map_err(|e| Failure::from(e).at(path))?;
     if !KeyFile::recognizes(&text) {
-        return Identity::parse_file(&text).map_err(|e| Failure::from(e).at(path));
+        let keys = Identity::parse_file(&text).map_err(|e| Failure::from(e).at(path))?;
+        ui::warn_if_secret_exposed(path);
+        return Ok(keys);
     }
     let file = KeyFile::parse(&text).map_err(|e| Failure::from(e).at(path))?;
     if file.algorithm() != quantcrypt::ENCRYPTION_ALGORITHM {
@@ -440,7 +546,8 @@ fn explain_decryption_error(input: &Place, error: Error) -> Failure {
     let not_age = matches!(error, Error::NotAgeFile);
     let failure = Failure::from(error);
     match input {
-        Place::File(path) if not_age => match quantcrypt::inspect(path) {
+        // Solo un archivo normal se puede volver a leer: una tubería ya está consumida.
+        Place::File(path) if not_age && path.is_file() => match quantcrypt::inspect(path) {
             Ok(Inspection::LegacyEncrypted) => failure.at(path).hint(
                 "Parece un archivo de QuantCrypt 1.x. Conviértelo primero con: quantcrypt migrate",
             ),
@@ -463,7 +570,9 @@ fn check_decryption(
     threads: Option<std::num::NonZeroUsize>,
     out: &Output,
 ) -> Result<()> {
-    let source = reader(input)?;
+    if let Place::File(path) = input {
+        check_input(path)?;
+    }
     let mut keys = Vec::new();
     for path in identity_files {
         keys.extend(identities(path, passphrase_file)?);
@@ -474,17 +583,8 @@ fn check_decryption(
     }
     let cancelled = ui::cancel_on_ctrl_c();
     let bytes = match input {
-        Place::File(path) => {
-            drop(source);
-            decryptor.decrypt(
-                fs::File::open(path).map_err(|e| Failure::from(Error::Io(e)).at(path))?,
-                io::sink(),
-            )
-        }
-        Place::Standard => {
-            drop(source);
-            decryptor.decrypt(ui::Stdin::new(cancelled.clone()), io::sink())
-        }
+        Place::File(path) => decryptor.decrypt(open(path)?, io::sink()),
+        Place::Standard => decryptor.decrypt(ui::Stdin::new(cancelled.clone()), io::sink()),
     }
     .map_err(|e| {
         if cancelled.load(std::sync::atomic::Ordering::SeqCst) {
@@ -534,7 +634,9 @@ fn decrypt(args: Decrypt, out: &Output) -> Result<()> {
         no_json_with_stdout(out)?;
     }
     // Lo que se pueda comprobar sin la clave, se comprueba antes de pedir la passphrase.
-    let source = reader(&input)?;
+    if let Place::File(path) = &input {
+        check_input(path)?;
+    }
     if let Place::File(path) = &output {
         protect(path, &args.identities)?;
         if !args.force && fs::symlink_metadata(path).is_ok() {
@@ -554,7 +656,6 @@ fn decrypt(args: Decrypt, out: &Output) -> Result<()> {
 
     match output {
         Place::Standard => {
-            drop(source);
             decryptor
                 .decrypt(reader(&input)?, io::stdout())
                 .map_err(|e| {
@@ -575,14 +676,10 @@ fn decrypt(args: Decrypt, out: &Output) -> Result<()> {
             let progress = |p: quantcrypt::Progress| meter.update("Descifrando", p.done, p.total);
             let result = match &input {
                 Place::File(path) => {
-                    drop(source);
                     decryptor.decrypt_file(path, &output, overwrite(args.force), progress)
                 }
                 Place::Standard => decryptor.decrypt_reader_to_file(
-                    {
-                        drop(source);
-                        ui::Stdin::new(cancelled.clone())
-                    },
+                    ui::Stdin::new(cancelled.clone()),
                     &output,
                     overwrite(args.force),
                     progress,
@@ -628,7 +725,7 @@ fn sign_file(args: Sign, out: &Output) -> Result<()> {
             inputs.push(input.clone());
         }
         for other in &inputs {
-            if same_file::is_same_file(path, other).unwrap_or(false) {
+            if same_regular_file(path, other) {
                 return Err(Failure::usage(
                     "la firma no puede escribirse sobre el archivo firmado ni sobre la clave",
                 )
@@ -752,6 +849,8 @@ fn old_decryptor(args: &Migrate) -> Result<legacy::Decryptor> {
         let text = quantcrypt::read_secret_text(path).map_err(|e| Failure::from(e).at(path))?;
         let key = legacy::SecretKey::from_armored(&text)
             .map_err(|e| Failure::new(Kind::Error, e.to_string()).at(path))?;
+        // QuantCrypt 1.x no restringía los permisos de las claves que guardaba.
+        ui::warn_if_secret_exposed(path);
         legacy::Decryptor::with_secret_key(key)
     } else {
         let path = args
@@ -766,6 +865,7 @@ fn old_decryptor(args: &Migrate) -> Result<legacy::Decryptor> {
         let key = legacy::SymmetricKey::from_slice(&bytes).ok_or_else(|| {
             Failure::new(Kind::Error, "la clave simétrica debe medir 64 bytes").at(path)
         })?;
+        ui::warn_if_secret_exposed(path);
         legacy::Decryptor::with_symmetric_key(key)
     };
     if let Some(hex) = &args.context {
@@ -822,7 +922,7 @@ fn migrate(args: Migrate, out: &Output) -> Result<()> {
             }
         },
     };
-    open(&args.input)?;
+    check_input(&args.input)?;
     let keys = args.old_key.iter().chain(&args.old_symmetric_key);
     protect(&output, keys.chain(&args.to.recipients_files))?;
     let decryptor = old_decryptor(&args)?;

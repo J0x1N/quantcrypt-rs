@@ -25,15 +25,17 @@ quantcrypt keygen -o ana-firma.key --sign     # para firmar (ML-DSA-65)
 quantcrypt keygen -o ci.key --sign=ml-dsa-87   # para firmar, otro nivel
 ```
 
-Cada `keygen` crea la clave secreta y, al lado, la pública con `.pub`. En Unix la secreta tiene permisos `0600`. En Windows se restringe la ACL a tu usuario antes de escribir. Si la restricción falla, solo se permite guardar una clave cifrada con passphrase. `keygen` nunca sobrescribe una clave existente.
+Cada `keygen` crea la clave secreta y, al lado, la pública con `.pub`. En Unix la secreta tiene permisos `0600`. En Windows se restringe la ACL a tu usuario antes de escribir. Si la restricción falla, solo se permite guardar una clave cifrada con passphrase. `keygen` nunca sobrescribe una clave existente. `keygen` y `key export` escriben siempre en un archivo: no admiten `-`.
 
-La clave secreta se cifra con una passphrase, que se pide por terminal. En scripts se pasa con `--passphrase-file ARCHIVO` (primera línea del archivo, de hasta 4 KiB). `--no-passphrase` la guarda en claro y hay que pedirlo expresamente. En Unix, si ese archivo lo puede leer alguien más que tú (permisos distintos de `0600`), el programa lo avisa en stderr; `--quiet` lo silencia. No existe forma de pasar una passphrase como argumento: quedaría en el historial y en la lista de procesos.
+La clave secreta se cifra con una passphrase, que se pide por terminal. En scripts se pasa con `--passphrase-file ARCHIVO` (primera línea del archivo, de hasta 4 KiB; una marca de orden de bytes inicial se ignora). `--no-passphrase` la guarda en claro y hay que pedirlo expresamente. En Unix, si ese archivo lo puede leer alguien más que tú (permisos distintos de `0600`), el programa lo avisa en stderr, igual que con una clave secreta sin cifrar (también las de age y las `.qc`); `--quiet` lo silencia. No existe forma de pasar una passphrase como argumento: quedaría en el historial y en la lista de procesos.
 
 ```bash
 quantcrypt key show ana.key                   # tipo, identificador, clave pública
 quantcrypt key passwd ana.key                 # cambiar, poner o quitar la passphrase
 quantcrypt key export ana.key -o ana-age.txt  # sacarla en formato age, SIN cifrar
 ```
+
+`key passwd` reemplaza el archivo de forma atómica; si la ruta es un enlace simbólico, reescribe el archivo al que apunta. Cualquier otra copia conserva la versión anterior, con su protección anterior: también los enlaces duros, de los que avisa en Unix (en Windows no los detecta).
 
 **Sin la clave secreta, o sin su passphrase, lo cifrado no se puede recuperar.** Guarda una copia.
 
@@ -46,7 +48,7 @@ quantcrypt decrypt -i ana.key informe.pdf.age -o otro.pdf
 quantcrypt decrypt --check -i ana.key informe.pdf.age     # solo comprueba, no escribe nada
 ```
 
-- `-R` lee destinatarios de un archivo; `-r age1pq1…` los toma del argumento. Ambos se pueden repetir, hasta 64 destinatarios: cualquiera de ellos podrá descifrar.
+- `-R` lee destinatarios de un archivo; `-r age1pq1…` los toma del argumento. Ambos se pueden repetir, hasta 64 destinatarios: cualquiera de ellos podrá descifrar. Cada archivo de destinatarios puede medir hasta 256 KiB.
 - `-i` se puede repetir: se prueban todas las claves dadas.
 - `--check` descifra y autentica todo el archivo, pero descarta el resultado: no crea ningún archivo, ni temporal, así que sirve para comprobar una copia de seguridad o un archivo migrado sin dejar el contenido en el disco. No se combina con `-o` ni con `--force`.
 - Si el archivo de salida existe, el comando se detiene. `--force` lo reemplaza.
@@ -240,5 +242,5 @@ La atestación cubre también cada archivo de dentro (`gh attestation verify qua
 - **Un archivo age no autentica a quien lo envía.** Para eso están las firmas.
 - **No se ocultan el tamaño ni el número de destinatarios.** El tamaño del archivo cifrado revela el del original.
 - **Hasta 64 destinatarios** y 128 KiB de cabecera.
-- **Windows.** `keygen`, `key passwd` y `key export` devuelven un error antes de escribir una clave en claro si Windows PowerShell no puede aplicar y verificar la DACL del usuario actual. En ese caso una clave cifrada con passphrase puede guardarse con los permisos de la carpeta. El aviso por una passphrase en un archivo demasiado abierto no existe en Windows. Allí tampoco se puede garantizar que un renombrado sobreviva a un corte de corriente (en Unix se sincroniza además el directorio), y cerrar la ventana de la consola puede terminar el proceso antes de que se borre un temporal.
+- **Windows.** `keygen`, `key passwd` y `key export` devuelven un error antes de escribir una clave en claro si Windows PowerShell no puede aplicar y verificar la DACL del usuario actual. En ese caso una clave cifrada con passphrase puede guardarse con los permisos de la carpeta. Los avisos por una passphrase o una clave sin cifrar en un archivo demasiado abierto, y por enlaces duros en `key passwd`, no existen en Windows. Allí tampoco se puede garantizar que un renombrado sobreviva a un corte de corriente (en Unix se sincroniza además el directorio), y cerrar la ventana de la consola puede terminar el proceso antes de que se borre un temporal.
 - **`--threads` admite de 1 a 32**, y cada hilo añade en torno a 1,5 MiB. **La memoria crece con `--threads`.** Con el valor por defecto (hasta 4), descifrar con una clave protegida usa unos 47 MiB; con 8 hilos, unos 53 MiB.

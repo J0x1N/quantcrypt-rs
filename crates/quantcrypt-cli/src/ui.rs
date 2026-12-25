@@ -45,10 +45,10 @@ fn exposure_warning(mode: u32, path: &Path) -> Option<String> {
     })
 }
 
-/// Avisa, en Unix, si el archivo de la passphrase está abierto a otros usuarios. Una
-/// passphrase que cualquiera puede leer protege menos de lo que parece. No impide seguir: el
-/// archivo ya está leído y la decisión es de quien lo usa. En otros sistemas no se comprueba.
-fn warn_if_exposed(file: &fs::File, path: &Path) {
+/// Avisa, en Unix, si un archivo con un secreto en claro (una passphrase o una clave sin
+/// cifrar) está abierto a otros usuarios. No impide seguir: el archivo ya está leído y la
+/// decisión es de quien lo usa. En otros sistemas no se comprueba.
+fn warn_if_exposed(metadata: io::Result<fs::Metadata>, path: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -56,7 +56,7 @@ fn warn_if_exposed(file: &fs::File, path: &Path) {
             return;
         }
         // Una tubería o un dispositivo (`<(…)`, /dev/stdin) no es un archivo en disco.
-        let Ok(metadata) = file.metadata() else {
+        let Ok(metadata) = metadata else {
             return;
         };
         if !metadata.is_file() {
@@ -67,13 +67,19 @@ fn warn_if_exposed(file: &fs::File, path: &Path) {
         }
     }
     #[cfg(not(unix))]
-    let _ = (file, path);
+    let _ = (metadata, path);
+}
+
+/// El mismo aviso para una clave secreta sin cifrar, que ya se ha leído. No vuelve a
+/// abrirla.
+pub fn warn_if_secret_exposed(path: &Path) {
+    warn_if_exposed(fs::metadata(path), path);
 }
 
 fn passphrase_from_file(path: &Path) -> Result<Zeroizing<String>> {
     let fail = |message: String| Failure::new(Kind::Error, message).at(path);
     let file = fs::File::open(path).map_err(|e| fail(e.to_string()))?;
-    warn_if_exposed(&file, path);
+    warn_if_exposed(file.metadata(), path);
     // Capacidad exacta: sin reasignaciones que dejen copias sin borrar.
     let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_PASSPHRASE_FILE as usize + 1));
     file.take(MAX_PASSPHRASE_FILE + 1)
@@ -85,6 +91,10 @@ fn passphrase_from_file(path: &Path) -> Result<Zeroizing<String>> {
         )));
     }
     let text = std::str::from_utf8(&bytes).map_err(|_| fail("no es texto UTF-8".into()))?;
+    // Algunos editores de Windows, y PowerShell 5, anteponen una marca de orden de bytes al
+    // guardar en UTF-8. No forma parte de la passphrase: si contara, la que se teclea en la
+    // terminal no abriría la clave.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     Ok(Zeroizing::new(
         text.lines().next().unwrap_or_default().to_owned(),
     ))

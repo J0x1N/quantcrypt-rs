@@ -173,8 +173,7 @@ fn check<'a>(
         Ok(found) => found,
     };
     for input in inputs {
-        // Un enlace roto no es la entrada; `is_same_file` fallaría al resolverlo.
-        if same_file::is_same_file(input, destination).unwrap_or(false) {
+        if same_regular_file(input, destination) {
             return Err(Error::OutputIsInput);
         }
     }
@@ -185,6 +184,15 @@ fn check<'a>(
         return Err(Error::OutputNotAFile);
     }
     Ok(())
+}
+
+/// `true` si las dos rutas son el mismo archivo normal.
+///
+/// Comparar exige abrir ambas, y abrir una tubería con nombre bloquea hasta que alguien
+/// escriba en ella: por eso solo se abren archivos normales. Un enlace roto no lo es.
+fn same_regular_file(a: &Path, b: &Path) -> bool {
+    let regular = |path: &Path| fs::metadata(path).is_ok_and(|m| m.is_file());
+    regular(a) && regular(b) && same_file::is_same_file(a, b).unwrap_or(false)
 }
 
 #[cfg(test)]

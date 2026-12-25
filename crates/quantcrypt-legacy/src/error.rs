@@ -17,6 +17,9 @@ pub enum Error {
     /// La salida y la entrada son el mismo archivo.
     #[error("el archivo de salida es el mismo que el de entrada")]
     OutputIsInput,
+    /// La salida existe y no es un archivo normal (un directorio, un dispositivo...).
+    #[error("el destino existe y no es un archivo normal")]
+    OutputNotAFile,
     /// Quien llama canceló la operación desde el callback de progreso.
     #[error("operación cancelada")]
     Cancelled,

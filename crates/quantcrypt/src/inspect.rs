@@ -87,6 +87,10 @@ pub fn inspect(path: &Path) -> Result<Inspection, Error> {
     file.seek(SeekFrom::Start(0))?;
     let mut head = zeroize::Zeroizing::new(Vec::new());
     (&mut file).take(TEXT_LIMIT).read_to_end(&mut head)?;
+    // Un archivo cifrado puede ser de cualquier tamaño: basta con cómo empieza.
+    if head.starts_with(b"-----BEGIN AGE ENCRYPTED FILE-----") {
+        return Ok(Inspection::ArmoredAge);
+    }
     if let Ok(text) = std::str::from_utf8(&head)
         && size <= TEXT_LIMIT
         && let Some(found) = describe_text(text)
@@ -124,9 +128,6 @@ fn describe_age(raw: &[u8]) -> Inspection {
 }
 
 fn describe_text(text: &str) -> Option<Inspection> {
-    if text.starts_with("-----BEGIN AGE ENCRYPTED FILE-----") {
-        return Some(Inspection::ArmoredAge);
-    }
     if KeyFile::recognizes(text) {
         let key = KeyFile::parse(text).ok()?;
         return Some(Inspection::SecretKey {

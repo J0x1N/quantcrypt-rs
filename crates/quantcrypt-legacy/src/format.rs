@@ -11,6 +11,11 @@ const MIB: u64 = 1024 * KIB;
 ///
 /// QuantCrypt lo elegía según el tamaño del archivo ([`ChunkSize::Auto`]) salvo que la
 /// aplicación fijara otro ([`ChunkSize::Exact`]).
+///
+/// Hay un caso menos evidente: una instancia de `KryptonFile` reutilizada para varios
+/// archivos conserva el tamaño que eligió para el primero. Esos archivos se abren con
+/// [`ChunkSize::Exact`]; el valor está escrito en los bytes 10 a 19 (contando desde 0)
+/// del `.kptn`. El tamaño declarado no va autenticado, así que no se acepta por sí solo.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ChunkSize {
     /// El que QuantCrypt elige solo según el tamaño del archivo. Es el caso de `qclib`.

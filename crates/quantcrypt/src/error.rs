@@ -120,6 +120,7 @@ impl From<quantcrypt_legacy::Error> for Error {
             L::DecryptionFailed => Self::DecryptionFailed,
             L::OutputExists => Self::OutputExists,
             L::OutputIsInput => Self::OutputIsInput,
+            L::OutputNotAFile => Self::OutputNotAFile,
             L::Cancelled => Self::Cancelled,
             L::Io(e) => Self::Io(e),
             other => Self::Legacy(other),

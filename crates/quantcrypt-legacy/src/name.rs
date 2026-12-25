@@ -20,7 +20,7 @@ impl UntrustedName {
     /// El nombre, solo si es un nombre de archivo simple y válido en macOS, Linux y Windows.
     ///
     /// Devuelve `None` si contiene separadores, componentes especiales, caracteres de
-    /// control o de dirección de texto, o si es un nombre reservado.
+    /// control, de dirección de texto o de salto de línea, o si es un nombre reservado.
     pub fn safe_file_name(&self) -> Option<&str> {
         let name = std::str::from_utf8(&self.0).ok()?;
         if name.is_empty() || name.len() > 255 || name == "." || name == ".." {
@@ -32,7 +32,7 @@ impl UntrustedName {
         let forbidden = |c: char| {
             c.is_control()
                 || matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
-                || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         };
         if name.contains(forbidden) {
             return None;
@@ -46,7 +46,7 @@ impl UntrustedName {
             stem.strip_prefix(prefix).is_some_and(|n| {
                 matches!(
                     n,
-                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                    "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
                 )
             })
         };
@@ -85,6 +85,9 @@ mod tests {
             "a",
             "日本語.txt",
             "console.log",
+            "com10",
+            // El unidor de ancho cero forma parte de muchos emoji.
+            "familia \u{1f468}\u{200d}\u{1f469}.jpg",
         ] {
             assert!(safe(name), "{name}");
         }
@@ -111,6 +114,11 @@ mod tests {
             " inicio",
             "factura\u{202e}fdp.exe",
             "q?.txt",
+            "a\u{61c}b",
+            "a\u{2028}b",
+            "a\u{2029}b",
+            "COM0",
+            "lpt0.txt",
         ] {
             assert!(!safe(name), "{name:?}");
         }

@@ -191,6 +191,7 @@ impl Decryptor {
         let temporary = writer.into_inner().map_err(|e| e.into_error())?;
         temporary.as_file().sync_all()?;
 
+        // El destino puede haber cambiado mientras se trabajaba.
         check_destination(input, output, overwrite)?;
         match overwrite {
             Overwrite::Allow => {
@@ -206,6 +207,10 @@ impl Decryptor {
                 })?;
             }
         }
+        // Sin esto, tras un corte de corriente puede no aparecer el archivo aunque su
+        // contenido ya esté escrito. Es un esfuerzo: el archivo ya está en su sitio.
+        #[cfg(unix)]
+        let _ = File::open(directory).and_then(|d| d.sync_all());
         Ok(metadata)
     }
 
@@ -343,19 +348,24 @@ fn segment_len(remaining: u64) -> usize {
 }
 
 fn check_destination(input: &Path, output: &Path, overwrite: Overwrite) -> Result<(), Error> {
-    match fs::symlink_metadata(output) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(Error::Io(e)),
-        Ok(_) => {
-            // Un enlace roto no es la entrada; `is_same_file` fallaría al resolverlo.
-            if same_file::is_same_file(input, output).unwrap_or(false) {
-                Err(Error::OutputIsInput)
-            } else if overwrite == Overwrite::Deny {
-                Err(Error::OutputExists)
-            } else {
-                Ok(())
-            }
-        }
+    let found = match fs::symlink_metadata(output) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(Error::Io(e)),
+        Ok(found) => found,
+    };
+    // Comparar exige abrir ambas rutas, y abrir una tubería con nombre bloquea: solo se
+    // abren archivos normales. Un enlace roto no lo es.
+    let regular = |path: &Path| fs::metadata(path).is_ok_and(|m| m.is_file());
+    if regular(input) && regular(output) && same_file::is_same_file(input, output).unwrap_or(false)
+    {
+        Err(Error::OutputIsInput)
+    } else if overwrite == Overwrite::Deny {
+        Err(Error::OutputExists)
+    } else if !found.is_file() && !found.is_symlink() {
+        // Reemplazar un dispositivo o una tubería lo convertiría en un archivo normal.
+        Err(Error::OutputNotAFile)
+    } else {
+        Ok(())
     }
 }
 

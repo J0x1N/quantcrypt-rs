@@ -255,6 +255,26 @@ fn output_cannot_be_a_hard_link_to_the_input() {
 
 #[cfg(unix)]
 #[test]
+fn a_destination_that_is_not_a_regular_file_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = common::case("auto-1023").path();
+    let directory = dir.path().join("carpeta");
+    fs::create_dir(&directory).unwrap();
+    let pipe = dir.path().join("tubo");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    for output in [&directory, &pipe] {
+        let denied = symmetric().decrypt_file(&input, output, Overwrite::Deny);
+        assert!(matches!(denied, Err(Error::OutputExists)), "{denied:?}");
+        let allowed = symmetric().decrypt_file(&input, output, Overwrite::Allow);
+        assert!(matches!(allowed, Err(Error::OutputNotAFile)), "{allowed:?}");
+    }
+    assert!(!fs::symlink_metadata(&pipe).unwrap().is_file());
+    assert_eq!(entries(dir.path()), ["carpeta", "tubo"]);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_dangling_symlink_counts_as_an_existing_output() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("out");

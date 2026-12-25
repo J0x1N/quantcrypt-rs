@@ -37,6 +37,8 @@ data you cannot afford to lose. See [SECURITY.md](SECURITY.md).
   operation leaves nothing behind, including on SIGINT/SIGTERM/SIGHUP.
 - Bounded inputs (header size, number of recipients, passphrase files, Argon2 cost in key files,
   thread count) and terminal-escaped file names in messages.
+- A warning when a passphrase or an unencrypted secret key is readable by other users, and when
+  `key passwd` leaves other hard links to the previous key file (Unix).
 - Working memory of the key derivation is wiped; secrets are zeroized on drop.
 - Release builds check arithmetic overflow; the compiler version is pinned; dependencies are
   checked with `cargo deny` (including the fuzzing manifest); `age` is pinned to an exact version.
@@ -57,7 +59,7 @@ On an Apple M1, a 1 GiB file is encrypted in about 0.6 s and decrypted in about 
   Redistributable.
 - Only post-quantum recipients: classic age keys, SSH keys, plugins and ASCII-armored age files are
   not supported.
-- On Windows, restricting a key file's permissions relies on `icacls.exe`; if it fails, the tool
+- On Windows, restricting a key file's permissions relies on Windows PowerShell; if it fails, the tool
   warns. Closing the console window can end the process before a temporary file is removed.
 - Not included: the graphical interface, Falcon and SPHINCS+ signatures, and writing `.kptn` files.
 

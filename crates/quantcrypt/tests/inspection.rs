@@ -105,3 +105,14 @@ fn legacy_files() {
         Inspection::LegacyKey { .. }
     ));
 }
+
+#[test]
+fn an_armored_file_is_recognized_whatever_its_size() {
+    for lines in [1, 4000] {
+        let armored = format!(
+            "-----BEGIN AGE ENCRYPTED FILE-----\n{}-----END AGE ENCRYPTED FILE-----\n",
+            format!("{}\n", "A".repeat(64)).repeat(lines)
+        );
+        assert!(matches!(look(&armored).unwrap(), Inspection::ArmoredAge));
+    }
+}

@@ -1481,3 +1481,175 @@ fn inspect_a_missing_file() {
     let s = Sandbox::new();
     s.fails(1, &["inspect", "no-esta"]);
 }
+
+// --- tuberías con nombre ---------------------------------------------------------------------
+
+#[cfg(unix)]
+fn mkfifo(path: &Path) {
+    assert!(Command::new("mkfifo").arg(path).status().unwrap().success());
+}
+
+/// Como [`Sandbox::run`], pero un proceso que se queda esperando es un fallo, no un test que
+/// no termina nunca.
+#[cfg(unix)]
+#[track_caller]
+fn finishes(s: &Sandbox, args: &[&str]) -> Output {
+    let mut child = s
+        .command(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("se queda esperando: {args:?}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child.wait_with_output().unwrap()
+}
+
+/// Una tubería con nombre a la que se escribe `contents` una sola vez.
+#[cfg(unix)]
+fn fed_fifo(s: &Sandbox, name: &str, contents: Vec<u8>) {
+    let path = s.path(name);
+    mkfifo(&path);
+    // No se espera al hilo: si nadie llegara a leer, el test ya habrá fallado.
+    std::thread::spawn(move || {
+        let _ = fs::write(path, contents);
+    });
+}
+
+// Con una clave protegida, entre las comprobaciones previas y la lectura pasa tiempo de sobra
+// para que quien escribe haya terminado: abrir la entrada dos veces no volvería.
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_is_read_only_once() {
+    let s = Sandbox::new();
+    s.ok(&["keygen", "-o", "ana.key", "--passphrase-file", "pass.txt"]);
+    s.write("plano", b"hola\n");
+    let pass = ["--passphrase-file", "pass.txt"];
+
+    fed_fifo(&s, "entrada", b"hola\n".to_vec());
+    let output = finishes(
+        &s,
+        &["encrypt", "entrada", "-R", "ana.key.pub", "-o", "p.age"],
+    );
+    assert_code(&output, 0);
+    let sealed = s.read("p.age");
+
+    fed_fifo(&s, "t1", sealed.clone());
+    let args = ["decrypt", "t1", "-i", "ana.key", "-o", "salida"];
+    assert_code(&finishes(&s, &[&args[..], &pass[..]].concat()), 0);
+    assert_eq!(s.read("salida"), b"hola\n");
+
+    fed_fifo(&s, "t2", sealed.clone());
+    let args = ["decrypt", "t2", "-i", "ana.key", "--check"];
+    assert_code(&finishes(&s, &[&args[..], &pass[..]].concat()), 0);
+
+    fed_fifo(&s, "t3", sealed);
+    let args = ["decrypt", "t3", "-i", "ana.key", "-o", "-"];
+    let output = finishes(&s, &[&args[..], &pass[..]].concat());
+    assert_code(&output, 0);
+    assert_eq!(output.stdout, b"hola\n");
+
+    // Lo que no es age se rechaza sin volver a abrir la tubería para identificarlo.
+    fed_fifo(&s, "t4", b"esto no es age\n".to_vec());
+    let args = ["decrypt", "t4", "-i", "ana.key", "-o", "nada"];
+    assert_code(&finishes(&s, &[&args[..], &pass[..]].concat()), 3);
+    assert!(!s.exists("nada"));
+}
+
+// Comprobar si la salida es la entrada no puede abrir una tubería que nadie alimenta.
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_as_output_is_refused_without_waiting() {
+    let s = Sandbox::with_key();
+    s.write("plano", b"hola\n");
+    s.ok(&["encrypt", "plano", "-R", "ana.key.pub"]);
+    s.ok(&["keygen", "--sign", "-o", "firma.key", "--no-passphrase"]);
+    mkfifo(&s.path("tubo"));
+    let commands: [&[&str]; 3] = [
+        &["encrypt", "plano", "-R", "ana.key.pub", "-o", "tubo"],
+        &["decrypt", "plano.age", "-i", "ana.key", "-o", "tubo"],
+        &["sign", "plano", "-k", "firma.key", "-o", "tubo"],
+    ];
+    for args in commands {
+        assert_code(&finishes(&s, args), 5);
+        let forced = [args, &["--force"][..]].concat();
+        assert_code(&finishes(&s, &forced), 1);
+    }
+    assert!(!fs::symlink_metadata(s.path("tubo")).unwrap().is_file());
+}
+
+// --- límites de archivos de entrada ----------------------------------------------------------
+
+#[test]
+fn a_recipients_file_can_hold_the_maximum_number_of_recipients() {
+    let s = Sandbox::with_key();
+    s.write("plano", b"hola\n");
+    let line = String::from_utf8(s.read("ana.key.pub")).unwrap();
+    s.write("max.pub", format!("# equipo\n{}", line.repeat(64)));
+    s.ok(&["encrypt", "plano", "-R", "max.pub", "-o", "p.age"]);
+    s.ok(&["decrypt", "p.age", "-i", "ana.key", "--check"]);
+
+    s.write("demasiados.pub", line.repeat(65));
+    let error = s.fails(
+        2,
+        &["encrypt", "plano", "-R", "demasiados.pub", "-o", "q.age"],
+    );
+    assert!(error.contains("64"), "{error}");
+
+    s.write("enorme.pub", "#\n".repeat(200_000));
+    let error = s.fails(1, &["encrypt", "plano", "-R", "enorme.pub", "-o", "q.age"]);
+    assert!(error.contains("destinatarios"), "{error}");
+    assert!(!s.exists("q.age"));
+}
+
+#[test]
+fn commands_that_write_keys_do_not_take_a_dash() {
+    let s = Sandbox::with_key();
+    let before = s.files();
+    s.fails(2, &["keygen", "-o", "-", "--no-passphrase"]);
+    s.fails(2, &["key", "export", "ana.key", "-o", "-"]);
+    assert_eq!(s.files(), before);
+}
+
+#[test]
+fn a_byte_order_mark_is_not_part_of_the_passphrase() {
+    let s = Sandbox::new();
+    s.write("marca.txt", format!("\u{feff}{PASS}\r\n"));
+    s.ok(&["keygen", "-o", "ana.key", "--passphrase-file", "marca.txt"]);
+    s.ok(&["key", "show", "ana.key", "--passphrase-file", "pass.txt"]);
+    s.ok(&["key", "show", "ana.key", "--passphrase-file", "marca.txt"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unprotected_key_open_to_other_users_gets_a_warning() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Sandbox::with_key();
+    s.write("plano", b"hola\n");
+    s.ok(&["encrypt", "plano", "-R", "ana.key.pub"]);
+    let check = ["decrypt", "plano.age", "-i", "ana.key", "--check"];
+
+    let quiet_run = s.ok(&check);
+    assert!(!String::from_utf8_lossy(&quiet_run.stderr).contains("chmod"));
+
+    fs::set_permissions(s.path("ana.key"), fs::Permissions::from_mode(0o644)).unwrap();
+    let warned = s.ok(&check);
+    assert!(String::from_utf8_lossy(&warned.stderr).contains("chmod 600"));
+    let silent = s.ok(&[
+        "--quiet",
+        "decrypt",
+        "plano.age",
+        "-i",
+        "ana.key",
+        "--check",
+    ]);
+    assert!(silent.stderr.is_empty());
+}

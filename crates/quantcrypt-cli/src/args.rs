@@ -266,7 +266,8 @@ pub struct Migrate {
     #[arg(long, value_name = "HEX")]
     pub context: Option<String>,
 
-    /// Tamaño de bloque en bytes con el que se cifró, si no era el automático
+    /// Tamaño de bloque en bytes con el que se cifró, si no era el automático. Si se
+    /// reutilizó una instancia de KryptonFile, es el del primer archivo que cifró
     #[arg(long, value_name = "BYTES")]
     pub chunk_size: Option<u32>,
 
